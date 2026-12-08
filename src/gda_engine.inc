@@ -75,6 +75,7 @@
 	.globl \engine
 	.p2align 2
 \engine:
+	ENTRY_SGPRS
 #if !defined(KNOD_NO_ICACHE_INV)
 	s_icache_inv
 	WAIT_ALL

@@ -13,6 +13,7 @@
 	.globl knod_crypto_kernel
 	.p2align 2
 knod_crypto_kernel:
+	ENTRY_SGPRS
 	// Only for code just installed: every wave's s_icache_inv would
 	// throw out the others' fetched code.
 	s_load_dword s24, s[8:9], KNOD_CRYPTO_ARGS_FLAGS_OFF

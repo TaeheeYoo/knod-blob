@@ -52,6 +52,19 @@
 # define GETPC_TAIL	0
 #endif
 
+// What every kernel reads where gfx10 and gfx11 put it: the kernarg pointer
+// at s[8:9], behind the private segment buffer, dispatch and queue
+// pointers, and the workgroup ids at s12 and s13.  gfx12's kernel
+// descriptor has the kernarg pointer alone, at s[0:1], and gfx12 hands
+// the workgroup ids in ttmp9 (x) and ttmp7's low half (y).
+.macro	ENTRY_SGPRS
+#if KNOD_ISA >= 12
+	s_mov_b64 s[8:9], s[0:1]
+	s_mov_b32 s12, ttmp9
+	s_and_b32 s13, ttmp7, 0xffff
+#endif
+.endm
+
 // gfx12 has no s_waitcnt: a counter each, loads, LDS and scalar memory, and
 // no buffer_gl*_inv or one-instruction s_barrier.
 .macro	WAIT_ALL

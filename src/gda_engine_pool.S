@@ -13,6 +13,7 @@
 	.globl \sym
 	.p2align 2
 \sym:
+	ENTRY_SGPRS
 	s_icache_inv
 	WAIT_ALL
 #if KNOD_ISA == 10
