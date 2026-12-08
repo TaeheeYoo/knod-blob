@@ -19,10 +19,20 @@ typedef uint64_t __u64;
 typedef const CONSTANT struct knod_blob_map_desc *desc_t;
 typedef GLOBAL uint32_t *gptr;
 
+/* What another agent writes - the host through the BAR, a NIC - read where
+ * it is.  On gfx12 a device-scope load can be answered from L2 even for an
+ * uncached VRAM page, and the engine never saw the host's stop; a
+ * system-scope one goes past it.
+ */
+#ifdef __gfx1200__
+#define LOAD_SCOPE	__MEMORY_SCOPE_SYSTEM
+#else
+#define LOAD_SCOPE	__MEMORY_SCOPE_DEVICE
+#endif
+
 static inline uint32_t load(gptr p)
 {
-	return __scoped_atomic_load_n(p, __ATOMIC_RELAXED,
-				      __MEMORY_SCOPE_DEVICE);
+	return __scoped_atomic_load_n(p, __ATOMIC_RELAXED, LOAD_SCOPE);
 }
 
 static inline void store(gptr p, uint32_t v)
