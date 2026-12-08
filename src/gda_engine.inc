@@ -77,7 +77,7 @@
 \engine:
 #if !defined(KNOD_NO_ICACHE_INV)
 	s_icache_inv
-	s_waitcnt vmcnt(0) lgkmcnt(0)
+	WAIT_ALL
 #endif
 	// The control block's claim as the host left it for this shader.
 	s_dcache_inv
@@ -158,9 +158,8 @@
 	// program resumes them; the others keep what their pass left in
 	// their registers.  The lane's index goes back in: the last pass's
 	// calls may have used the register.
-	s_barrier
-	buffer_gl0_inv
-	buffer_gl1_inv
+	BARRIER
+	L0_L1_INV
 	s_mov_b64 exec, -1
 	v_and_b32 v0, KNOD_BLOB_RANK_MASK | KNOD_BLOB_RANK_PARKED, v[RANK]
 	s_or_b32 s[GT], s[PASS], KNOD_BLOB_RANK_PARKED
@@ -228,7 +227,7 @@
 	s_load_dwordx2 s[GT:GT+1], s[E_CTL:E_CTL+1], KNOD_PERSIST_CTL_CLAIM_OFF
 	s_mov_b64 exec, -1
 	v_mov_b32 v13, 0
-	s_waitcnt lgkmcnt(0)
+	WAIT_LGKM
 	s_cmp_lg_u64 s[GT:GT+1], 0
 	s_cbranch_scc0 .Lgda_unclaimed_\engine
 	s_mov_b64 exec, s[INITIAL_EXEC:INITIAL_EXEC+1]
@@ -265,7 +264,7 @@
 .Lgda_program_\engine:
 	.size \engine, . - \engine
 	.globl \engine\()_call
-	.set \engine\()_call, .Lgda_pc_\engine + 4 - \engine
+	.set \engine\()_call, .Lgda_pc_\engine + GETPC_TAIL + 4 - \engine
 .endm
 
 #define GDA_CAT_(a, b)	a##b

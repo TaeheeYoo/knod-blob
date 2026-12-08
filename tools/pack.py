@@ -94,8 +94,8 @@ def main():
     args = ap.parse_args()
     protocol = 0
     if args.persistent_shader:
-        if args.isa not in (10, 11) or args.wave != 64:
-            sys.exit("persistent shader requires gfx10/gfx11 Wave64")
+        if args.isa not in (10, 11, 12) or args.wave != 64:
+            sys.exit("persistent shader requires gfx10/11/12 Wave64")
         with open("include/uapi/linux/knod_persistent.h") as source:
             protocol = int(re.search(r"^#define KNOD_PERSIST_VERSION (\S+)", source.read(), re.M)[1], 0)
 

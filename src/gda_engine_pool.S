@@ -14,7 +14,7 @@
 	.p2align 2
 \sym:
 	s_icache_inv
-	s_waitcnt vmcnt(0) lgkmcnt(0)
+	WAIT_ALL
 #if KNOD_ISA == 10
 	s_and_b32 s[KNOD_BLOB_PRO_SCRATCH_DESC_SREG + 1], \
 		  s[KNOD_BLOB_PRO_SCRATCH_DESC_SREG + 1], 0xffff
