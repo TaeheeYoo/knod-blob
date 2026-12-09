@@ -13,14 +13,15 @@
 	.globl knod_crypto_kernel
 	.p2align 2
 knod_crypto_kernel:
+	ENTRY_SGPRS
 	// Only for code just installed: every wave's s_icache_inv would
 	// throw out the others' fetched code.
 	s_load_dword s24, s[8:9], KNOD_CRYPTO_ARGS_FLAGS_OFF
-	s_waitcnt lgkmcnt(0)
+	WAIT_LGKM
 	s_bitcmp1_b32 s24, 0
 	s_cbranch_scc0 .Lcrypto_cached
 	s_icache_inv
-	s_waitcnt vmcnt(0) lgkmcnt(0)
+	WAIT_ALL
 .Lcrypto_cached:
 #if KNOD_ISA == 10
 	s_and_b32 s[KNOD_BLOB_PRO_SCRATCH_DESC_SREG + 1], \

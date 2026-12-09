@@ -49,14 +49,17 @@ EXTRA_CPPFLAGS	?= $(shell cat $(FLAGS_STAMP) 2>/dev/null)
 DEPS		:= $(wildcard src/*.S) $(wildcard src/*.inc) \
 		   $(ABI_HDR) $(FLAGS_STAMP) $(UAPI_HDRS)
 FIRMWARE_DIR	?= /lib/firmware/knod
+comma		:= ,
 
 # Persistent-shader KNOD supports RDNA generations in Wave64 mode.
-ISAS		:= 10 11
-DEPS		+= $(foreach i,$(ISAS),$(BUILD)/cfn.$(i).inc)
+ISAS		:= 10 11 12
+DEPS		+= $(foreach i,$(ISAS),$(BUILD)/cfn.$(i).inc) tools/sgpr_wait.py
 CPU_10		:= gfx1030
 CPU_11		:= gfx1100
+CPU_12		:= gfx1200
 ATTR_10		:= --mattr=+wavefrontsize64
 ATTR_11		:= --mattr=+wavefrontsize64
+ATTR_12		:= --mattr=+wavefrontsize64
 # CU mode, as the kernel launches every GDA shader: a workgroup's waves share
 # one CU's L0, so what one writes another reads without invalidating it.
 # A call's stack is reached through FLAT_SCRATCH, which the engine sets on
@@ -81,14 +84,16 @@ $(FLAGS_STAMP): FORCE | $(BUILD)
 # because the cpu and attributes are looked up by the ISA number, not the stem.
 define isa_rules
 $(BUILD)/$(1).$(2).s: $(DEPS) $(if $(filter bpf-persistent,$(1)),$(BUILD)/routines.$(2).S) | $(BUILD)
-	cat $(SRC_$(1)) $(if $(filter bpf-persistent,$(1)),$(BUILD)/routines.$(2).S) \
-		> $(BUILD)/$(1).$(2).cat.S
+	cat $(SRC_$(1)) > $(BUILD)/$(1).$(2).cat.S
+	$(if $(filter bpf-persistent,$(1)),{ echo .set __sgpr_wait_off$(comma) 1; \
+		cat $(BUILD)/routines.$(2).S; } >> $(BUILD)/$(1).$(2).cat.S)
 	$(ASM_CPP) -Isrc -I$(BUILD) -Iinclude/uapi -Werror=undef \
 		-include $(BUILD)/cfn.$(2).inc \
 		-Werror=macro-redefined \
 		$(EXTRA_CPPFLAGS) \
 		-D__ASSEMBLY__ \
-		-DKNOD_ISA=$(2) $(BUILD)/$(1).$(2).cat.S -o $$@
+		-DKNOD_ISA=$(2) $(BUILD)/$(1).$(2).cat.S -o $$@.cpp
+	python3 tools/sgpr_wait.py --isa $(2) $$@.cpp > $$@
 
 $(BUILD)/$(1).$(2).o: $(BUILD)/$(1).$(2).s
 	$(LLVM_MC) -triple=amdgcn-amd-amdhsa -mcpu=$(CPU_$(2)) $(ATTR_$(2)) \

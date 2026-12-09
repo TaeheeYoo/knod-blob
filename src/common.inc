@@ -44,4 +44,65 @@
 # define V_SUB_U32	v_sub_u32
 #endif
 
+// The bytes tools/sgpr_wait.py puts between the address s_getpc_b64 returns
+// and the add after it.
+#if KNOD_ISA >= 12
+# define GETPC_TAIL	4
+#else
+# define GETPC_TAIL	0
+#endif
+
+// What every kernel reads where gfx10 and gfx11 put it: the kernarg pointer
+// at s[8:9], behind the private segment buffer, dispatch and queue
+// pointers, and the workgroup ids at s12 and s13.  gfx12's kernel
+// descriptor has the kernarg pointer alone, at s[0:1], and gfx12 hands
+// the workgroup ids in ttmp9 (x) and ttmp7's low half (y).
+.macro	ENTRY_SGPRS
+#if KNOD_ISA >= 12
+	s_mov_b64 s[8:9], s[0:1]
+	s_mov_b32 s12, ttmp9
+	s_and_b32 s13, ttmp7, 0xffff
+#endif
+.endm
+
+// gfx12 has no s_waitcnt: a counter each, loads, LDS and scalar memory, and
+// no buffer_gl*_inv or one-instruction s_barrier.
+.macro	WAIT_ALL
+#if KNOD_ISA >= 12
+	s_wait_loadcnt_dscnt 0
+	s_wait_kmcnt 0
+#else
+	s_waitcnt vmcnt(0) lgkmcnt(0)
+#endif
+.endm
+
+.macro	WAIT_LGKM
+#if KNOD_ISA >= 12
+	s_wait_dscnt 0
+	s_wait_kmcnt 0
+#else
+	s_waitcnt lgkmcnt(0)
+#endif
+.endm
+
+.macro	BARRIER
+#if KNOD_ISA >= 12
+	s_barrier_signal -1
+	s_barrier_wait -1
+#else
+	s_barrier
+#endif
+.endm
+
+// What the other waves of the workgroup stored, read past L0 and L1.
+.macro	L0_L1_INV
+#if KNOD_ISA >= 12
+	global_inv scope:SCOPE_DEV
+	s_wait_loadcnt 0
+#else
+	buffer_gl0_inv
+	buffer_gl1_inv
+#endif
+.endm
+
 #endif /* COMMON_INC */
