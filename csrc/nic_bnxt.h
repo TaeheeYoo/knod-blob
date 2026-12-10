@@ -58,6 +58,11 @@ static inline uint32_t bnxt_db_idx(uint32_t at, uint32_t mask)
 	       (BNXT_GEN == 7 && (at & (mask + 1)) ? KNOD_BNXT_DB_EPOCH : 0);
 }
 
+static inline uint32_t nic_rq_bufs_log(struct gda *g)
+{
+	return 0;
+}
+
 static INLINE void nic_load(struct gda *g, entry_t e)
 {
 	SET(g, RQ_RING_MASK, (1u << get32(&e->rq_ring_log)) - 1);

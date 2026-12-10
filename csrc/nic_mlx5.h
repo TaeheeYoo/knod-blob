@@ -61,27 +61,55 @@ static inline uint32_t wqe_counter(uint32_t tail)
 
 static INLINE void nic_load(struct gda *g, entry_t e)
 {
+	SET(g, RQ_BUFS_LOG, get32(&e->rq_bufs_log));
 	SET(g, SQN, get32(&e->sqn));
 	SET(g, TX_MKEY, get32(&e->tx_mkey_be));
 }
 
-/* Post every RQ entry, entry i to RX page i, and say so. */
+/* RX pages an RQ entry takes, log2. */
+static inline uint32_t nic_rq_bufs_log(struct gda *g)
+{
+	return GL(g, RQ_BUFS_LOG);
+}
+
+/* RQ entries the NIC has out of @size: a striding RQ is a linked list, which
+ * keeps one back.
+ */
+static inline uint32_t rq_posted(struct gda *g, uint32_t size)
+{
+	return GL(g, RQ_BUFS_LOG) ? size - 1 : size;
+}
+
+/* Post every RQ entry, entry i to RX page i, and say so.  A striding RQ's
+ * entry i is pages i << RQ_BUFS_LOG on, a stride a page, after the next
+ * entry's index.
+ */
 static INLINE void nic_rx_post(struct gda *g)
 {
 	entry_t e = g->entry;
-	uint32_t size = GL(g, RQ_SIZE), stride_log = get32(&e->rq_log_stride);
+	uint32_t bufs = GL(g, RQ_BUFS_LOG), size = GL(g, RQ_SIZE) >> bufs;
+	uint32_t stride_log = get32(&e->rq_log_stride);
 	uint32_t frag = bswap32(get32(&e->frag)), mkey = get32(&e->mkey_be);
+	GLOBAL uint8_t *wqe;
 	uint32_t i;
 
+	if (bufs)
+		frag = bswap32(1u << (bufs + GL(g, PAGE_SHIFT)));
 	for (i = lane_id(); i < size; i += 64) {
-		uint64_t a = gda_page_dma(g, i) + gda_page_off(g, i);
+		uint64_t a = gda_page_dma(g, i << bufs) + gda_page_off(g, i);
 
-		put128(g->ring + KNOD_PERSIST_RING_RQ_OFF + (i << stride_log),
-		       (v4u){ frag, mkey, bswap32(a >> 32), bswap32(a) });
+		wqe = g->ring + KNOD_PERSIST_RING_RQ_OFF + (i << stride_log);
+		if (bufs) {
+			put128(wqe, (v4u){ bswap32((i + 1) & (size - 1)), 0,
+					   0, 0 });
+			wqe += 16;
+		}
+		put128(wqe, (v4u){ frag, mkey, bswap32(a >> 32), bswap32(a) });
 	}
 	stores_out();
 	if (!lane_id())
-		put32(g->ring + KNOD_PERSIST_RING_RQ_DB, bswap32(size));
+		put32(g->ring + KNOD_PERSIST_RING_RQ_DB,
+		      bswap32(rq_posted(g, size)));
 }
 
 #define CQE_VALIDITY_SHIFT	(8 * (offsetof(struct knod_mlx5_cqe64, signature) - \
@@ -194,28 +222,35 @@ static INLINE uint32_t nic_rx_polled(struct gda *g, uint32_t run,
 }
 
 /* The rest of it, once ours: and the lanes whose CQE completes another RQ
- * entry than @pos is for.  The RQ entry is the page: entry i is page i.
+ * entry than @pos is for.  The RQ entry is the page: entry i is page i.  In
+ * a striding RQ, page @pos is stride @pos of the entry it is in: a packet
+ * takes one stride, its count past the byte count's 16 bits.
  */
 static INLINE uint64_t nic_rx_read(struct gda *g, struct nic_rx *rx,
 				   uint32_t pos, int ordered, uint32_t *len,
 				   uint32_t *rss, uint32_t *page, uint32_t *kind)
 {
+	uint32_t bufs = GL(g, RQ_BUFS_LOG);
+	uint32_t mask = bufs ? GL(g, RQ_SIZE) - 1 : 0xffff;
 	GLOBAL struct knod_mlx5_mini_cqe8 *m;
 
 	*kind = rx->tail >> CQE_OP_OWN_SHIFT;
 	if (MLX5_CQE_COMP && !rx->full) {
 		m = (GLOBAL struct knod_mlx5_mini_cqe8 *)rx->c + rx->d;
-		*len = bswap32(get32(&m->byte_cnt));
+		*len = bswap32(get32(&m->byte_cnt)) & 0xffff;
 		if (ordered)
 			*rss = get32(&m->rx_hash_result);
-		*page = pos & 0xffff;
+		*page = pos & mask;
 	} else {
-		*len = bswap32(get32(&rx->c->byte_cnt));
+		*len = bswap32(get32(&rx->c->byte_cnt)) & 0xffff;
 		if (ordered)
 			*rss = get32(&rx->c->rss_hash_result);
 		*page = wqe_counter(rx->tail);
+		if (bufs)
+			*page = (__builtin_bswap16(get32(rx->c) >> 16) << bufs |
+				 *page) & mask;
 	}
-	return ballot((pos & 0xffff) != *page);
+	return ballot((pos & mask) != *page);
 }
 
 /* The title before wave @w. */
@@ -280,7 +315,9 @@ static INLINE void nic_rx_release(struct gda *g, uint32_t ci, uint32_t bound)
 	 */
 	stores_out();
 	put32(g->ring + KNOD_PERSIST_RING_RQ_DB,
-	      bswap32((bound + GL(g, RQ_SIZE)) & 0xffff));
+	      bswap32(((bound >> GL(g, RQ_BUFS_LOG)) +
+		       rq_posted(g, GL(g, RQ_SIZE) >> GL(g, RQ_BUFS_LOG))) &
+		      0xffff));
 }
 
 /* WQEBBs of the WQE at @counter, from its ds. */

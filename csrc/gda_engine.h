@@ -1554,7 +1554,7 @@ static INLINE v16u gda_round_begin(ctl_t ctl, uint32_t queue, uint32_t wave,
 	 * and the page's stagger.
 	 */
 	page_base = GL64(&g, RX_BASE) + ((uint64_t)page << GL(&g, PAGE_SHIFT));
-	off = gda_page_off(&g, page);
+	off = gda_page_off(&g, page >> nic_rq_bufs_log(&g));
 	idx = g.queue * waves * 64 + 64 * g.wave + lane_id();
 	param = GL64(&g, PARAM);
 	ctx = param + KNOD_BLOB_PARAM_SUB + (uint64_t)idx * KNOD_BLOB_SUB_SIZE;
