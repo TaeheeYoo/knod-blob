@@ -41,7 +41,9 @@
 #define KNOD_MLX5_CQE_L4_OK	(1 << 2)
 
 struct knod_mlx5_cqe64 {
-	__u8	rsvd0[12];
+	__u8	rsvd0[2];
+	__be16	wqe_id;			/* striding RQ: the entry */
+	__u8	rsvd4[8];
 	__be32	rss_hash_result;
 	__u8	rsvd16[12];
 	__u8	hds_ip_ext;		/* KNOD_MLX5_CQE_L3_OK, _L4_OK */

@@ -76,10 +76,11 @@ enum {
 	GL_CQ_TOLD = GL_KEY + KNOD_PERSIST_DB_KEYS,	/* bnxt's: CI the NIC has */
 	GL_TX_CQ_TOLD,		/* bnxt's: TX_CI the NIC has */
 	GL_RQ_TOLD,		/* bnxt's: the RQ bound the NIC has */
+	GL_RQ_BUFS_LOG = GL_RQ_TOLD,	/* mlx5's: an RQ entry's pages, log2 */
 	GL_IPSEC_SA,		/* the crypto pool's: its SA table */
 	GL_IPSEC_SA_MASK = GL_IPSEC_SA + 2,
 	GL_HTX,			/* host TX buffer: zero for none */
-	GL_COUNT,
+	GL_COUNT = GL_HTX + 2,
 	/* mlx5's, where bnxt's is: the last full RX CQE's checksums */
 	GL_TITLE = GL_CQ_TOLD,
 };
@@ -239,15 +240,17 @@ static INLINE void gda_load(struct gda *g, ctl_t ctl, uint32_t queue,
 	g->meet = (LDS struct gda_meet *)(uintptr_t)GL(g, LDS);
 }
 
-/* An RX page's address, as the NIC has it, and where in it a packet goes. */
+/* An RX page's address, as the NIC has it, and where in it a packet goes:
+ * by the RQ entry it is in, the pages of one all at its offset.
+ */
 static INLINE uint64_t gda_page_dma(struct gda *g, uint32_t page)
 {
 	return ((GLOBAL uint64_t *)GL64(g, RX_DMA))[page];
 }
 
-static INLINE uint32_t gda_page_off(struct gda *g, uint32_t page)
+static INLINE uint32_t gda_page_off(struct gda *g, uint32_t entry)
 {
-	return GL(g, HEADROOM) + GL(g, STAGGER) * (page & GL(g, STAGGER_MASK));
+	return GL(g, HEADROOM) + GL(g, STAGGER) * (entry & GL(g, STAGGER_MASK));
 }
 
 static INLINE LDS struct gda_meet *meet_at(uint32_t off)
