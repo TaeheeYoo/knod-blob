@@ -14,9 +14,6 @@
 #ifndef MLX5_CQE_COMP
 # define MLX5_CQE_COMP	0
 #endif
-#ifndef MLX5_TX_MPW
-# define MLX5_TX_MPW	0
-#endif
 
 /* op_own's place in a CQE's last dword, fm_ce_se's in a ctrl segment's
  * third, and a send WQE's size in the 16-byte units the NIC counts.
@@ -59,9 +56,16 @@ static inline uint32_t wqe_counter(uint32_t tail)
 	return __builtin_bswap16(tail & 0xffff);
 }
 
+/* GL_MLX5_OPTS: an RQ entry's pages, log2, and XDP_TX in multi-packet
+ * WQEs.
+ */
+#define MLX5_OPT_RQ_BUFS	0xff
+#define MLX5_OPT_TX_MPW		(1u << 8)
+
 static INLINE void nic_load(struct gda *g, entry_t e)
 {
-	SET(g, RQ_BUFS_LOG, get32(&e->rq_bufs_log));
+	SET(g, MLX5_OPTS, get32(&e->rq_bufs_log) |
+	    (get32(&e->tx_mpw) ? MLX5_OPT_TX_MPW : 0));
 	SET(g, SQN, get32(&e->sqn));
 	SET(g, TX_MKEY, get32(&e->tx_mkey_be));
 }
@@ -69,7 +73,12 @@ static INLINE void nic_load(struct gda *g, entry_t e)
 /* RX pages an RQ entry takes, log2. */
 static inline uint32_t nic_rq_bufs_log(struct gda *g)
 {
-	return GL(g, RQ_BUFS_LOG);
+	return GL(g, MLX5_OPTS) & MLX5_OPT_RQ_BUFS;
+}
+
+static inline int mlx5_tx_mpw(struct gda *g)
+{
+	return GL(g, MLX5_OPTS) & MLX5_OPT_TX_MPW;
 }
 
 /* RQ entries the NIC has out of @size: a striding RQ is a linked list, which
@@ -77,7 +86,7 @@ static inline uint32_t nic_rq_bufs_log(struct gda *g)
  */
 static inline uint32_t rq_posted(struct gda *g, uint32_t size)
 {
-	return GL(g, RQ_BUFS_LOG) ? size - 1 : size;
+	return nic_rq_bufs_log(g) ? size - 1 : size;
 }
 
 /* Post every RQ entry, entry i to RX page i, and say so.  A striding RQ's
@@ -87,7 +96,7 @@ static inline uint32_t rq_posted(struct gda *g, uint32_t size)
 static INLINE void nic_rx_post(struct gda *g)
 {
 	entry_t e = g->entry;
-	uint32_t bufs = GL(g, RQ_BUFS_LOG), size = GL(g, RQ_SIZE) >> bufs;
+	uint32_t bufs = nic_rq_bufs_log(g), size = GL(g, RQ_SIZE) >> bufs;
 	uint32_t stride_log = get32(&e->rq_log_stride);
 	uint32_t frag = bswap32(get32(&e->frag)), mkey = get32(&e->mkey_be);
 	GLOBAL uint8_t *wqe;
@@ -230,7 +239,7 @@ static INLINE uint64_t nic_rx_read(struct gda *g, struct nic_rx *rx,
 				   uint32_t pos, int ordered, uint32_t *len,
 				   uint32_t *rss, uint32_t *page, uint32_t *kind)
 {
-	uint32_t bufs = GL(g, RQ_BUFS_LOG);
+	uint32_t bufs = nic_rq_bufs_log(g);
 	uint32_t mask = bufs ? GL(g, RQ_SIZE) - 1 : 0xffff;
 	GLOBAL struct knod_mlx5_mini_cqe8 *m;
 
@@ -315,8 +324,8 @@ static INLINE void nic_rx_release(struct gda *g, uint32_t ci, uint32_t bound)
 	 */
 	stores_out();
 	put32(g->ring + KNOD_PERSIST_RING_RQ_DB,
-	      bswap32(((bound >> GL(g, RQ_BUFS_LOG)) +
-		       rq_posted(g, GL(g, RQ_SIZE) >> GL(g, RQ_BUFS_LOG))) &
+	      bswap32(((bound >> nic_rq_bufs_log(g)) +
+		       rq_posted(g, GL(g, RQ_SIZE) >> nic_rq_bufs_log(g))) &
 		      0xffff));
 }
 
@@ -363,7 +372,7 @@ static INLINE void nic_tx_reap(struct gda *g, uint32_t pc)
 		 * free-running producer, never more than an SQ ahead.
 		 */
 		last = wqe_counter(__builtin_amdgcn_readlane(tail, n - 1));
-		last += MLX5_TX_MPW ? wqe_bbs(g, last) : 1;
+		last += mlx5_tx_mpw(g) ? wqe_bbs(g, last) : 1;
 		cc = pc - ((pc - last) & 0xffff);
 	}
 	SET(g, SQ_CC, cc);
@@ -417,7 +426,6 @@ static INLINE void nic_tx_ring(struct gda *g, uint32_t pc)
 			      KNOD_MLX5_OPCODE_SEND));
 }
 
-#if MLX5_TX_MPW
 /* Enhanced multi-packet WQEs of up to MPW_PKTS packets.  A WQE that would
  * wrap the SQ is moved to its start, NOPs before it.
  */
@@ -453,7 +461,7 @@ static INLINE uint32_t mpw_wqe(struct gda *g, uint32_t pc, uint32_t n,
 }
 
 /* Packets that fit in @left WQEBBs, NOP room kept. */
-static INLINE uint32_t nic_tx_fits(struct gda *g, uint32_t left)
+static INLINE uint32_t mpw_tx_fits(struct gda *g, uint32_t left)
 {
 	uint32_t l = left > MPW_BBS - 1 ? left - (MPW_BBS - 1) : 0;
 	uint32_t r = l % MPW_BBS;
@@ -461,7 +469,7 @@ static INLINE uint32_t nic_tx_fits(struct gda *g, uint32_t left)
 	return l / MPW_BBS * MPW_PKTS + (r ? 4 * r - 2 : 0);
 }
 
-static INLINE uint32_t nic_tx_used(struct gda *g, uint32_t pc, uint32_t n)
+static INLINE uint32_t mpw_tx_used(struct gda *g, uint32_t pc, uint32_t n)
 {
 	uint32_t pkts, last;
 
@@ -472,7 +480,7 @@ static INLINE uint32_t nic_tx_used(struct gda *g, uint32_t pc, uint32_t n)
 }
 
 /* Packet @r of @n; the WQE's first also writes its ctrl/eth and rqpos. */
-static INLINE void nic_tx_round(struct gda *g, uint32_t pc, uint32_t n,
+static INLINE void mpw_tx_round(struct gda *g, uint32_t pc, uint32_t n,
 				uint32_t r, uint32_t page, uint32_t off,
 				uint32_t len, uint32_t pos)
 {
@@ -501,7 +509,7 @@ static INLINE void nic_tx_round(struct gda *g, uint32_t pc, uint32_t n,
 }
 
 /* Wave 0: the NOPs and the doorbell; returns the new producer. */
-static INLINE uint32_t nic_tx_close(struct gda *g, uint32_t pc, uint32_t n)
+static INLINE uint32_t mpw_tx_close(struct gda *g, uint32_t pc, uint32_t n)
 {
 	uint32_t qc, pad = mpw_pad(g, pc, n, &qc), pkts, last, at;
 
@@ -526,18 +534,17 @@ static INLINE uint32_t nic_tx_close(struct gda *g, uint32_t pc, uint32_t n)
 			      KNOD_MLX5_OPCODE_ENHANCED_MPSW));
 	return pc;
 }
-#else
-static INLINE uint32_t nic_tx_fits(struct gda *g, uint32_t left)
+static INLINE uint32_t one_tx_fits(struct gda *g, uint32_t left)
 {
 	return left;
 }
 
-static INLINE uint32_t nic_tx_used(struct gda *g, uint32_t pc, uint32_t n)
+static INLINE uint32_t one_tx_used(struct gda *g, uint32_t pc, uint32_t n)
 {
 	return n;
 }
 
-static INLINE void nic_tx_round(struct gda *g, uint32_t pc, uint32_t n,
+static INLINE void one_tx_round(struct gda *g, uint32_t pc, uint32_t n,
 				uint32_t r, uint32_t page, uint32_t off,
 				uint32_t len, uint32_t pos)
 {
@@ -546,12 +553,37 @@ static INLINE void nic_tx_round(struct gda *g, uint32_t pc, uint32_t n,
 	      4 * ((pc + r) & GL(g, SQ_MASK)), pos);
 }
 
-static INLINE uint32_t nic_tx_close(struct gda *g, uint32_t pc, uint32_t n)
+static INLINE uint32_t one_tx_close(struct gda *g, uint32_t pc, uint32_t n)
 {
 	pc += n;
 	nic_tx_ring(g, pc);
 	return pc;
 }
-#endif
+
+/* XDP_TX in multi-packet WQEs, or a WQE a packet. */
+static INLINE uint32_t nic_tx_fits(struct gda *g, uint32_t left)
+{
+	return mlx5_tx_mpw(g) ? mpw_tx_fits(g, left) : one_tx_fits(g, left);
+}
+
+static INLINE uint32_t nic_tx_used(struct gda *g, uint32_t pc, uint32_t n)
+{
+	return mlx5_tx_mpw(g) ? mpw_tx_used(g, pc, n) : one_tx_used(g, pc, n);
+}
+
+static INLINE void nic_tx_round(struct gda *g, uint32_t pc, uint32_t n,
+				uint32_t r, uint32_t page, uint32_t off,
+				uint32_t len, uint32_t pos)
+{
+	if (mlx5_tx_mpw(g))
+		mpw_tx_round(g, pc, n, r, page, off, len, pos);
+	else
+		one_tx_round(g, pc, n, r, page, off, len, pos);
+}
+
+static INLINE uint32_t nic_tx_close(struct gda *g, uint32_t pc, uint32_t n)
+{
+	return mlx5_tx_mpw(g) ? mpw_tx_close(g, pc, n) : one_tx_close(g, pc, n);
+}
 
 #endif /* KNOD_BLOB_NIC_MLX5_H */

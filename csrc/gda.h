@@ -76,7 +76,7 @@ enum {
 	GL_CQ_TOLD = GL_KEY + KNOD_PERSIST_DB_KEYS,	/* bnxt's: CI the NIC has */
 	GL_TX_CQ_TOLD,		/* bnxt's: TX_CI the NIC has */
 	GL_RQ_TOLD,		/* bnxt's: the RQ bound the NIC has */
-	GL_RQ_BUFS_LOG = GL_RQ_TOLD,	/* mlx5's: an RQ entry's pages, log2 */
+	GL_MLX5_OPTS = GL_RQ_TOLD,	/* mlx5's: MLX5_OPT_* */
 	GL_IPSEC_SA,		/* the crypto pool's: its SA table */
 	GL_IPSEC_SA_MASK = GL_IPSEC_SA + 2,
 	GL_HTX,			/* host TX buffer: zero for none */
