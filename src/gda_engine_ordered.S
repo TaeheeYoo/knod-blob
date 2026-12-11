@@ -9,6 +9,7 @@
 #define BNXT_P5		GDA_CAT(knod_gda_engine_ordered_f, KNOD_PERSIST_FMT_BNXT_P5)
 #define BNXT_P7		GDA_CAT(knod_gda_engine_ordered_f, KNOD_PERSIST_FMT_BNXT_P7)
 #define MLX5_CQE_COMP	GDA_CAT(knod_gda_engine_ordered_f, KNOD_PERSIST_FMT_MLX5_CQE_COMP)
+#define HOST		GDA_CAT(knod_gda_engine_ordered_f, KNOD_PERSIST_FMT_HOST)
 
 	GDA_ENGINE MLX5_CX5, mlx5_cx5, 1
 	CFN_BODY_gda_init_mlx5_cx5
@@ -50,3 +51,12 @@
 	CFN_BODY_gda_host_tx_mlx5_cqe_comp
 	GDA_ENGINE_END MLX5_CQE_COMP
 
+	GDA_ENGINE HOST, host, 1
+	CFN_BODY_gda_init_host
+	CFN_BODY_gda_round_begin_ordered_host
+	CFN_BODY_gda_parked_host
+	CFN_BODY_gda_claimed_host
+	CFN_BODY_gda_round_end_host
+	CFN_BODY_gda_host_seal_host
+	CFN_BODY_gda_host_tx_host
+	GDA_ENGINE_END HOST

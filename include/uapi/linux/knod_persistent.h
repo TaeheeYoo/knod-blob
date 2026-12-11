@@ -6,7 +6,7 @@
  * The control block, and each queue's entry in it, which the host fills and
  * the engine in knod-blob's csrc/gda.c runs from.
  */
-#define KNOD_PERSIST_VERSION 0x4b500022
+#define KNOD_PERSIST_VERSION 0x4b500023
 #define KNOD_PERSIST_MAX_QUEUES 32
 /* The crypto pool: a dispatch's workgroups that take the queues' rounds'
  * sealing and opening, up to so many, each with the control entry
@@ -73,6 +73,8 @@
 #define KNOD_PERSIST_FMT_BNXT_P5 2	/* BCM5750x (Thor): csrc/bnxt.h */
 #define KNOD_PERSIST_FMT_BNXT_P7 3	/* BCM5760x (Thor2): csrc/bnxt.h */
 #define KNOD_PERSIST_FMT_MLX5_CQE_COMP 4	/* RX CQ compressed */
+/* No NIC: a knod pair, the host's frames on its TX ring what is received. */
+#define KNOD_PERSIST_FMT_HOST 5
 /* db_key[]: what bnxt rings each of a queue's rings with, its index ORed in. */
 #define KNOD_PERSIST_DB_RQ 0
 #define KNOD_PERSIST_DB_RX_CQ 1
@@ -136,6 +138,11 @@
  */
 #define KNOD_PERSIST_HTX_GSO		(1ull << 19)
 #define KNOD_PERSIST_HTX_LAST		(1ull << 20)	/* the packet's last */
+/* KNOD_PERSIST_FMT_HOST: a frame whose checksums the host vouches for, and
+ * one the pair's second end sent.  Its second word, the flow's hash.
+ */
+#define KNOD_PERSIST_HTX_HOST_CSUM	(1ull << 21)
+#define KNOD_PERSIST_HTX_HOST_PEER	(1ull << 22)
 /* The second word. */
 #define KNOD_PERSIST_HTX_L4(x)		((x) & 0xff)
 #define KNOD_PERSIST_HTX_NEXT_SHIFT	8
@@ -161,6 +168,8 @@
 /* ...and the decrypted packet's inner TCP or UDP checksum found good. */
 #define KNOD_PERSIST_PASS_IPSEC_CSUM	(1 << 4)
 #define KNOD_PERSIST_PASS_IPSEC_SA_SHIFT 8
+/* KNOD_PERSIST_FMT_HOST: a frame the pair's second end sent. */
+#define KNOD_PERSIST_PASS_HOST_PEER	(1 << 16)
 #define KNOD_PERSIST_PASS_IPSEC_SA(e)	(((e) >> 8) & 0xff)
 /* The IPsec table's entries, a power of two of them, the most a slot holds. */
 #define KNOD_PERSIST_IPSEC_SA_MAX	256
