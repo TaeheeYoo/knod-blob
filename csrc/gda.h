@@ -250,7 +250,7 @@ static INLINE uint64_t gda_page_dma(struct gda *g, uint32_t page)
 
 static INLINE uint32_t gda_page_off(struct gda *g, uint32_t entry)
 {
-	return GL(g, HEADROOM) + GL(g, STAGGER) * (entry & GL(g, STAGGER_MASK));
+	return GL(g, HEADROOM) + 20 + GL(g, STAGGER) * (entry & GL(g, STAGGER_MASK));
 }
 
 static INLINE LDS struct gda_meet *meet_at(uint32_t off)
