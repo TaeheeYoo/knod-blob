@@ -1406,10 +1406,10 @@ v4u GDA_FN(gda_init)(ctl_t ctl, uint32_t queue, uint32_t wave)
 
 /*
  * For the ordered engine: each packet's flow - the NIC's RSS hash, folded to
- * 16 bits - where gda_gate() and gda_parked() find it, unless a keyed gate
- * puts the key the program looked up there.  Two flows on one key only wait
- * for each other; a packet without a hash shares key 0 with the rest of
- * those.  Its rank waits until a lane is parked: most rounds park none.
+ * 16 bits - where gda_gate() finds it for a program that gives it no keys of
+ * its own; a packet without a hash shares key 0 with the rest of those.  Its
+ * rank is the pass that runs it, the first, and the first pass's gate tables
+ * are cleared before any wave can reach them.
  */
 static INLINE void gda_rank(struct gda *g, uint32_t rss, uint32_t mine,
 			    uint32_t n, uint32_t *rank)
