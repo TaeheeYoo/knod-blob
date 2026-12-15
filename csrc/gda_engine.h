@@ -1406,10 +1406,10 @@ v4u GDA_FN(gda_init)(ctl_t ctl, uint32_t queue, uint32_t wave)
 
 /*
  * For the ordered engine: each packet's flow - the NIC's RSS hash, folded to
- * 16 bits - where gda_gate() and gda_parked() find it.  Two flows on one key
- * only wait for each other; a packet without a hash shares key 0 with the
- * rest of those.  Its rank waits until a lane is parked: most rounds park
- * none.
+ * 16 bits - where gda_gate() and gda_parked() find it, unless a keyed gate
+ * puts the key the program looked up there.  Two flows on one key only wait
+ * for each other; a packet without a hash shares key 0 with the rest of
+ * those.  Its rank waits until a lane is parked: most rounds park none.
  */
 static INLINE void gda_rank(struct gda *g, uint32_t rss, uint32_t mine,
 			    uint32_t n, uint32_t *rank)
@@ -1601,8 +1601,8 @@ v16u GDA_FN(gda_round_begin_ordered)(ctl_t ctl, uint32_t queue,
 
 /*
  * The ordered engine's, after the first pass: each parked lane's rank among
- * its flow's packets, into its flags, and the highest of them in every wave -
- * the passes the round still wants.  Only gda_gate() parks, and only where a
+ * its flow's packets that took part at the gate, into its flags, and the
+ * highest of them in every wave - the passes the round still wants.  Only gda_gate() parks, and only where a
  * lane was about to write: in a round with none there is nothing to count,
  * and every wave knows it.
  */
@@ -1629,7 +1629,8 @@ v2u GDA_FN(gda_parked)(ctl_t ctl, uint32_t queue, uint32_t wave, uint32_t s,
 		 */
 #pragma clang loop unroll_count(4)
 		for (j = 0; j < me - lane_id() + 64; j++)
-			k += j < me && meet->key[j] == key;
+			k += j < me && meet->key[j] == key &&
+			     ((meet->part[j >> 5] >> (j & 31)) & 1);
 		if (parked)
 			r.x = (flags & ~KNOD_BLOB_RANK_MASK) | k;
 	}

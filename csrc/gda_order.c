@@ -17,18 +17,25 @@ static INLINE int bit(LDS const uint32_t *m, uint32_t j)
  * its flow is about to write.  Until here nothing a lane did is seen outside
  * it, so a parked one can be run again from where the program resumes it,
  * after its flow's earlier packets; the rest go on together.
+ *
+ * Keyed, the flow is the key the program looked up, which it left in the
+ * flags; a lane that did not look it up touches nothing ordered, so takes no
+ * part.
  */
-uint32_t cfn_gda_gate(uint32_t lds, uint32_t wave, uint32_t flags)
+uint32_t cfn_gda_gate(uint32_t lds, uint32_t wave, uint32_t flags,
+		      uint32_t keyed)
 {
 	LDS struct gda_meet *meet = meet_at(lds);
 	uint32_t me = 64 * uniform32(wave) + lane_id();
 	uint32_t rank = flags & KNOD_BLOB_RANK_MASK, n, j, first = 1, any = 0;
-	int part = rank != KNOD_BLOB_RANK_NONE &&
-		   (flags & (KNOD_BLOB_RANK_REACHED | KNOD_BLOB_RANK_ACTIVE));
-	int act = rank != KNOD_BLOB_RANK_NONE &&
-		  (flags & KNOD_BLOB_RANK_ACTIVE);
+	uint32_t took = uniform32(keyed) ? KNOD_BLOB_RANK_REACHED :
+			KNOD_BLOB_RANK_REACHED | KNOD_BLOB_RANK_ACTIVE;
+	int part = rank != KNOD_BLOB_RANK_NONE && (flags & took);
+	int act = part && (flags & KNOD_BLOB_RANK_ACTIVE);
 	uint16_t key;
 
+	if (part && uniform32(keyed))
+		meet->key[me] = flags >> KNOD_BLOB_RANK_KEY_SHIFT;
 	if (part)
 		__scoped_atomic_fetch_or(&meet->part[me >> 5], 1u << (me & 31),
 					 __ATOMIC_RELAXED,
