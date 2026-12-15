@@ -1419,13 +1419,8 @@ static INLINE void gda_rank(struct gda *g, uint32_t rss, uint32_t mine,
 
 	if ((have >> lane_id()) & 1)
 		g->meet->key[me] = rss ^ rss >> 16;
-	/* What gda_gate() will set, clear before any wave can. */
-	if (!g->wave && lane_id() < KNOD_PERSIST_GDA_WAVES_MAX * 2) {
-		g->meet->part[lane_id()] = 0;
-		g->meet->act[lane_id()] = 0;
-	}
-	if (!g->wave && !lane_id())
-		g->meet->count = n;
+	/* The first pass's tables, before any wave's gate. */
+	order_clear(g->meet, 0);
 	barrier();
 
 	*rank = (have >> lane_id()) & 1 ? 0 : KNOD_BLOB_RANK_NONE;
@@ -1600,50 +1595,24 @@ v16u GDA_FN(gda_round_begin_ordered)(ctl_t ctl, uint32_t queue,
 }
 
 /*
- * The ordered engine's, after the first pass: each parked lane's rank among
- * its flow's packets that took part at the gate, into its flags, and the
- * highest of them in every wave - the passes the round still wants.  Only gda_gate() parks, and only where a
- * lane was about to write: in a round with none there is nothing to count,
- * and every wave knows it.
+ * The ordered engine's, after each pass: how many packets the gate held back,
+ * which want another.  It holds none back in a pass where none was about to
+ * write, which every wave knows once past the gate's barrier; else every wave
+ * has counted its own once all are here.
  */
 v2u GDA_FN(gda_parked)(ctl_t ctl, uint32_t queue, uint32_t wave, uint32_t s,
-		       uint32_t flags)
+		       uint32_t flags, uint32_t pass)
 {
 	LDS struct gda_meet *meet = meet_at(__builtin_amdgcn_readlane(s, GL_LDS));
-	uint32_t waves = __builtin_amdgcn_readlane(s, GL_WAVES), top = 0, i, j;
-	uint32_t me = 64 * uniform32(wave) + lane_id(), k = 0;
-	int parked = (flags & KNOD_BLOB_RANK_MASK) != KNOD_BLOB_RANK_NONE &&
-		     (flags & KNOD_BLOB_RANK_PARKED);
-	uint16_t key;
+	uint32_t p = uniform32(pass) & 1;
 	v2u r;
 
 	r.x = flags;
 	r.y = 0;
-	if (!any_active(meet))
+	if (!uniform32(meet->nact[p]))
 		return r;
-
-	if (ballot(parked)) {
-		key = meet->key[me];
-		/* Every packet before this wave's last lane, so the bound is
-		 * the wave's and the loop the whole wave's.
-		 */
-#pragma clang loop unroll_count(4)
-		for (j = 0; j < me - lane_id() + 64; j++)
-			k += j < me && meet->key[j] == key &&
-			     ((meet->part[j >> 5] >> (j & 31)) & 1);
-		if (parked)
-			r.x = (flags & ~KNOD_BLOB_RANK_MASK) | k;
-	}
-
-	top = wave_max8(parked ? k : 0, ~0ull);
-	if (!lane_id())
-		meet->top[uniform32(wave)] = top;
 	barrier();
-	top = 0;
-	for (i = 0; i < KNOD_PERSIST_GDA_WAVES_MAX; i++)
-		if (i < waves && meet->top[i] > top)
-			top = meet->top[i];
-	r.y = top;
+	r.y = uniform32(meet->nparked[p]);
 	return r;
 }
 

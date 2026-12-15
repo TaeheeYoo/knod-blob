@@ -92,6 +92,10 @@ _Static_assert(GL_COUNT <= 64, "a lane each");
  */
 #define GDA_PASS_STAGED	(1u << 31)
 
+/* The gate's key slots: keys that share one only wait for each other. */
+#define GDA_ORDER_SLOTS		256
+#define GDA_ORDER_NONE		0xffffffffu
+
 struct gda_meet {
 	uint32_t cmd;		/* nonzero: stop */
 	uint32_t parked;	/* a crypto pool workgroup's waves parked */
@@ -109,16 +113,20 @@ struct gda_meet {
 	uint32_t p[KNOD_PERSIST_GDA_WAVES_MAX];	/* ...its XDP_PASS count */
 	uint32_t c[KNOD_PERSIST_GDA_WAVES_MAX];	/* ...its claimed count */
 	uint32_t t[KNOD_PERSIST_GDA_WAVES_MAX];	/* ...its last GL_TITLE, or 0 */
-	/* The ordered engine's alone, past what the other has. */
-	uint32_t count;		/* packets this round */
-	uint32_t top[KNOD_PERSIST_GDA_WAVES_MAX];	/* ...its highest parked rank */
-	uint32_t part[KNOD_PERSIST_GDA_WAVES_MAX * 2];	/* gda_gate()'s bits */
-	uint32_t act[KNOD_PERSIST_GDA_WAVES_MAX * 2];
+	/* The ordered engine's alone, past what the other has: by a pass's
+	 * parity, the packets the gate saw about to write and those it held
+	 * back, and on each of its keys the earliest packet to touch it and
+	 * the earliest about to write it.  A pass clears the next one's.
+	 */
+	uint32_t nact[2];
+	uint32_t nparked[2];
+	uint32_t any[2][GDA_ORDER_SLOTS];
+	uint32_t wr[2][GDA_ORDER_SLOTS];
 	uint16_t key[KNOD_PERSIST_GDA_WAVES_MAX * 64];	/* each packet's flow */
 };
 _Static_assert(offsetof(struct knod_persistent_control, gda_claim) ==
 	       KNOD_PERSIST_CTL_CLAIM_OFF, "where the engine reads the claim");
-_Static_assert(offsetof(struct gda_meet, count) <= KNOD_PERSIST_GDA_LDS_BYTES,
+_Static_assert(offsetof(struct gda_meet, nact) <= KNOD_PERSIST_GDA_LDS_BYTES,
 	       "the meeting place");
 _Static_assert(sizeof(struct gda_meet) <= KNOD_PERSIST_GDA_ORDER_LDS_BYTES,
 	       "the ordered engine's meeting place");
@@ -258,16 +266,19 @@ static INLINE LDS struct gda_meet *meet_at(uint32_t off)
 	return (LDS struct gda_meet *)(uintptr_t)uniform32(off);
 }
 
-/* Whether any lane of the round was about to write: the same in every wave
- * once gda_gate()'s barrier is behind them all.
- */
-static INLINE int any_active(LDS struct gda_meet *meet)
+/* A pass's tables and counts, empty, by every wave's lanes together. */
+static INLINE void order_clear(LDS struct gda_meet *meet, uint32_t parity)
 {
-	uint32_t any = 0, i;
+	uint32_t i;
 
-	for (i = 0; i < KNOD_PERSIST_GDA_WAVES_MAX * 2; i++)
-		any |= meet->act[i];
-	return uniform32(any) != 0;
+	for (i = lane_id(); i < GDA_ORDER_SLOTS; i += 64) {
+		meet->any[parity][i] = GDA_ORDER_NONE;
+		meet->wr[parity][i] = GDA_ORDER_NONE;
+	}
+	if (!lane_id()) {
+		meet->nact[parity] = 0;
+		meet->nparked[parity] = 0;
+	}
 }
 
 /* The highest @v among @lanes, all lanes together. */

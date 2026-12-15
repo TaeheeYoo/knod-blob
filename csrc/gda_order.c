@@ -5,58 +5,93 @@
  */
 #include "gda.h"
 
-static INLINE int bit(LDS const uint32_t *m, uint32_t j)
+/* A key's slot: keys come hashed or as a 16-bit flow, so mix them again and
+ * take the top.
+ */
+static INLINE uint32_t slot(uint32_t key)
 {
-	return (m[j >> 5] >> (j & 31)) & 1;
+	return (key * 0x9e3779b1u) >> 24;
 }
 
 /*
- * Where an ordered program decides which lanes go on (KNOD_BLOB_GDA_GATE):
- * a lane that took part - read what the order is for, or is about to write
- * it - parks if it is not the first of its flow to take part and some lane of
- * its flow is about to write.  Until here nothing a lane did is seen outside
- * it, so a parked one can be run again from where the program resumes it,
- * after its flow's earlier packets; the rest go on together.
+ * Where an ordered program decides which lanes go on (KNOD_BLOB_GDA_GATE), in
+ * every pass, for the lanes the pass ran.  A lane that took part - read what
+ * the order is for, or is about to write it - goes on only once no earlier
+ * packet still waiting is about to write any key it has, and, if it is about
+ * to write itself, once no earlier packet at all is still waiting on one.
+ * Until here nothing a lane did is seen outside it, so a held one is run
+ * again in the next pass, from where the program resumes it, and comes back
+ * here with the keys it has then.  The earliest waiting packet always goes
+ * on, so every pass lets one at least.
  *
- * Keyed, the flow is the key the program looked up, which it left in the
- * flags; a lane that did not look it up touches nothing ordered, so takes no
- * part.
+ * Its keys are what the program looked up on its way here, KNOD_BLOB_KEY_NONE
+ * where it did not; with none the packet's flow, the NIC's RSS hash, stands in.
  */
 uint32_t cfn_gda_gate(uint32_t lds, uint32_t wave, uint32_t flags,
-		      uint32_t keyed)
+		      uint32_t pass, uint32_t nkeys, uint32_t k0, uint32_t k1,
+		      uint32_t k2, uint32_t k3, uint32_t k4, uint32_t k5,
+		      uint32_t k6, uint32_t k7)
 {
 	LDS struct gda_meet *meet = meet_at(lds);
 	uint32_t me = 64 * uniform32(wave) + lane_id();
-	uint32_t rank = flags & KNOD_BLOB_RANK_MASK, n, j, first = 1, any = 0;
-	uint32_t took = uniform32(keyed) ? KNOD_BLOB_RANK_REACHED :
+	uint32_t p = uniform32(pass) & 1, n = uniform32(nkeys), j, h;
+	uint32_t keys[KNOD_BLOB_GATE_KEYS] = { k0, k1, k2, k3, k4, k5, k6, k7 };
+	uint32_t took = n ? KNOD_BLOB_RANK_REACHED :
 			KNOD_BLOB_RANK_REACHED | KNOD_BLOB_RANK_ACTIVE;
-	int part = rank != KNOD_BLOB_RANK_NONE && (flags & took);
+	int part = (flags & KNOD_BLOB_RANK_MASK) == uniform32(pass) &&
+		   (flags & took);
 	int act = part && (flags & KNOD_BLOB_RANK_ACTIVE);
-	uint16_t key;
+	uint64_t acts, helds;
+	int held = 0;
 
-	if (part && uniform32(keyed))
-		meet->key[me] = flags >> KNOD_BLOB_RANK_KEY_SHIFT;
-	if (part)
-		__scoped_atomic_fetch_or(&meet->part[me >> 5], 1u << (me & 31),
-					 __ATOMIC_RELAXED,
-					 __MEMORY_SCOPE_WRKGRP);
-	if (act)
-		__scoped_atomic_fetch_or(&meet->act[me >> 5], 1u << (me & 31),
-					 __ATOMIC_RELAXED,
-					 __MEMORY_SCOPE_WRKGRP);
+	if (!n) {
+		keys[0] = meet->key[me];
+		n = 1;
+	}
+	/* The next pass's, which nobody reads until it. */
+	order_clear(meet, p ^ 1);
+
+#pragma clang loop unroll(full)
+	for (j = 0; j < KNOD_BLOB_GATE_KEYS; j++) {
+		if (j >= n || !part || keys[j] == KNOD_BLOB_KEY_NONE)
+			continue;
+		h = slot(keys[j]);
+		__scoped_atomic_fetch_min(&meet->any[p][h], me,
+					  __ATOMIC_RELAXED,
+					  __MEMORY_SCOPE_WRKGRP);
+		if (act)
+			__scoped_atomic_fetch_min(&meet->wr[p][h], me,
+						  __ATOMIC_RELAXED,
+						  __MEMORY_SCOPE_WRKGRP);
+	}
+	acts = ballot(act);
+	if (!lane_id() && acts)
+		__scoped_atomic_fetch_add(&meet->nact[p],
+					  __builtin_popcountll(acts),
+					  __ATOMIC_RELAXED,
+					  __MEMORY_SCOPE_WRKGRP);
 	barrier();
-	/* Nobody about to write: nobody waits, and no need to look. */
-	if (!any_active(meet))
+
+	/* Nobody about to write, nobody waits; nor past the last pass a
+	 * round can need.
+	 */
+	if (!uniform32(meet->nact[p]) ||
+	    uniform32(pass) >= KNOD_PERSIST_GDA_WAVES_MAX * 64 - 1)
 		return 0;
 
-	n = uniform32(meet->count);
-	key = meet->key[me];
-#pragma clang loop unroll_count(4)
-	for (j = 0; j < n; j++) {
-		int same = meet->key[j] == key;
-
-		first &= !(same && j < me && bit(meet->part, j));
-		any |= same && bit(meet->act, j);
+#pragma clang loop unroll(full)
+	for (j = 0; j < KNOD_BLOB_GATE_KEYS; j++) {
+		if (j >= n || !part || keys[j] == KNOD_BLOB_KEY_NONE)
+			continue;
+		h = slot(keys[j]);
+		held |= meet->wr[p][h] < me || (act && meet->any[p][h] < me);
 	}
-	return part && !first && any;
+	held = held && part;
+	helds = ballot(held);
+	if (!lane_id() && helds)
+		__scoped_atomic_fetch_add(&meet->nparked[p],
+					  __builtin_popcountll(helds),
+					  __ATOMIC_RELAXED,
+					  __MEMORY_SCOPE_WRKGRP);
+	return held;
 }
