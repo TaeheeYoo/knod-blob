@@ -24,8 +24,8 @@
 
 #define GS		KNOD_BLOB_PRO_GDA_VREG
 #define RANK		KNOD_BLOB_PRO_RANK_VREG	// each packet's, and flags
-#define PASS		KNOD_BLOB_PRO_PASS_SREG	// the rank being run
-#define PASSES		(PASS + 1)		// the round's highest parked
+#define PASS		KNOD_BLOB_PRO_PASS_SREG	// the pass being run
+#define PARKED		(PASS + 1)		// the lanes it held back
 #define GT		24		// s[24:25], which nothing holds here
 #define E_CTL		(KNOD_BLOB_ENGINE_SREG + 0)	// s[100:101]
 #define E_QUEUE		KNOD_BLOB_PRO_QUEUE_SREG	// s102
@@ -155,20 +155,17 @@
 	s_mov_b32 s[PASS], 0
 	s_branch .Lgda_call_\engine
 .Lgda_pass_\engine:
-	// Then, a rank at a time, the parked lanes of that rank, where the
-	// program resumes them; the others keep what their pass left in
-	// their registers.  The lane's index goes back in: the last pass's
-	// calls may have used the register.
+	// Then the parked lanes, where the program resumes them, a pass at a
+	// time while it parks any; the others keep what their pass left in
+	// their registers.  Every wave runs every pass, with lanes or none, to
+	// meet the others at the gate.  The lane's index goes back in: the
+	// last pass's calls may have used the register.
 	BARRIER
 	L0_L1_INV
 	s_mov_b64 exec, -1
-	v_and_b32 v0, KNOD_BLOB_RANK_MASK | KNOD_BLOB_RANK_PARKED, v[RANK]
-	s_or_b32 s[GT], s[PASS], KNOD_BLOB_RANK_PARKED
-	v_cmp_eq_u32 vcc, s[GT], v0
-	// SCC is whether any lane is, and VCC is not read straight after the
-	// compare that wrote it.
+	v_and_b32 v0, KNOD_BLOB_RANK_PARKED, v[RANK]
+	v_cmp_ne_u32 vcc, 0, v0
 	s_and_b64 s[INITIAL_EXEC:INITIAL_EXEC+1], vcc, exec
-	s_cbranch_scc0 .Lgda_ran_\engine
 	v_mbcnt_lo_u32_b32 v[KNOD_BLOB_PRO_LOCAL_IDX_VREG], -1, 0
 	v_mbcnt_hi_u32_b32 v[KNOD_BLOB_PRO_LOCAL_IDX_VREG], -1, \
 			   v[KNOD_BLOB_PRO_LOCAL_IDX_VREG]
@@ -190,24 +187,18 @@
 	s_swappc_b64 s[RET:RET+1], s[GT:GT+1]
 
 .if \ordered
-.Lgda_ran_\engine:
-	// After the first pass, how many more the parked lanes want.  The
-	// program waited for its stores before returning; once every wave is
-	// at the next pass's barrier, all of this one's are in L2, and the
-	// next reads past the caches in front of it.
-	s_cmp_lg_u32 s[PASS], 0
-	s_cbranch_scc1 .Lgda_counted_\engine
-	// Every lane's: the state is a field a lane, and the program left
-	// EXEC at its own.
+	// After each pass, whether it held any lane back.  The program
+	// waited for its stores before returning; once every wave is at the
+	// next pass's barrier, all of this one's are in L2, and the next
+	// reads past the caches in front of it.  Every lane's: the program
+	// left EXEC at its own.
 	s_mov_b64 exec, -1
 	v_mov_b32 v4, v[GS]
 	v_mov_b32 v5, v[RANK]
+	v_mov_b32 v6, s[PASS]
 	ENGINE_CALL gda_parked_\nic
-	// The parked lanes' ranks, now worked out, and the passes they want.
-	v_mov_b32 v[RANK], v0
-	v_readfirstlane_b32 s[PASSES], v1
-.Lgda_counted_\engine:
-	s_cmp_ge_u32 s[PASS], s[PASSES]
+	v_readfirstlane_b32 s[PARKED], v1
+	s_cmp_eq_u32 s[PARKED], 0
 	s_cbranch_scc1 .Lgda_passed_\engine
 	s_add_u32 s[PASS], s[PASS], 1
 	s_branch .Lgda_pass_\engine
