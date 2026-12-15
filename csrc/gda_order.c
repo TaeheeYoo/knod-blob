@@ -17,20 +17,22 @@ static INLINE uint32_t slot(uint32_t key)
  * Where an ordered program decides which lanes go on (KNOD_BLOB_GDA_GATE), in
  * every pass, for the lanes the pass ran.  A lane that took part - read what
  * the order is for, or is about to write it - goes on only once no earlier
- * packet still waiting is about to write any key it has, and, if it is about
- * to write itself, once no earlier packet at all is still waiting on one.
+ * packet still waiting may write a key it has, nor, on a key it may write
+ * itself, has any earlier one still waiting.
  * Until here nothing a lane did is seen outside it, so a held one is run
  * again in the next pass, from where the program resumes it, and comes back
  * here with the keys it has then.  The earliest waiting packet always goes
  * on, so every pass lets one at least.
  *
  * Its keys are what the program looked up on its way here, KNOD_BLOB_KEY_NONE
- * where it did not; with none the packet's flow, the NIC's RSS hash, stands in.
+ * where it did not, and @writes the ones it may yet write, a bit each; with
+ * none the packet's flow, the NIC's RSS hash, stands in, written by a lane
+ * KNOD_BLOB_RANK_ACTIVE.
  */
 uint32_t cfn_gda_gate(uint32_t lds, uint32_t wave, uint32_t flags,
 		      uint32_t pass, uint32_t nkeys, uint32_t k0, uint32_t k1,
 		      uint32_t k2, uint32_t k3, uint32_t k4, uint32_t k5,
-		      uint32_t k6, uint32_t k7)
+		      uint32_t k6, uint32_t k7, uint32_t writes)
 {
 	LDS struct gda_meet *meet = meet_at(lds);
 	uint32_t me = 64 * uniform32(wave) + lane_id();
@@ -42,10 +44,14 @@ uint32_t cfn_gda_gate(uint32_t lds, uint32_t wave, uint32_t flags,
 		   (flags & took);
 	int act = part && (flags & KNOD_BLOB_RANK_ACTIVE);
 	uint64_t acts, helds;
-	int held = 0;
+	int held = 0, w;
 
-	if (!n) {
+	if (n) {
+		writes &= (1u << n) - 1;
+		act = part && writes;
+	} else {
 		keys[0] = meet->key[me];
+		writes = act;
 		n = 1;
 	}
 	/* The next pass's, which nobody reads until it. */
@@ -59,7 +65,7 @@ uint32_t cfn_gda_gate(uint32_t lds, uint32_t wave, uint32_t flags,
 		__scoped_atomic_fetch_min(&meet->any[p][h], me,
 					  __ATOMIC_RELAXED,
 					  __MEMORY_SCOPE_WRKGRP);
-		if (act)
+		if ((writes >> j) & 1)
 			__scoped_atomic_fetch_min(&meet->wr[p][h], me,
 						  __ATOMIC_RELAXED,
 						  __MEMORY_SCOPE_WRKGRP);
@@ -84,7 +90,8 @@ uint32_t cfn_gda_gate(uint32_t lds, uint32_t wave, uint32_t flags,
 		if (j >= n || !part || keys[j] == KNOD_BLOB_KEY_NONE)
 			continue;
 		h = slot(keys[j]);
-		held |= meet->wr[p][h] < me || (act && meet->any[p][h] < me);
+		w = (writes >> j) & 1;
+		held |= meet->wr[p][h] < me || (w && meet->any[p][h] < me);
 	}
 	held = held && part;
 	helds = ballot(held);
