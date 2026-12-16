@@ -236,8 +236,8 @@ static INLINE uint32_t nic_rx_polled(struct gda *g, uint32_t run,
  * takes one stride, its count past the byte count's 16 bits.
  */
 static INLINE uint64_t nic_rx_read(struct gda *g, struct nic_rx *rx,
-				   uint32_t pos, int ordered, uint32_t *len,
-				   uint32_t *rss, uint32_t *page, uint32_t *kind)
+				   uint32_t pos, uint32_t *len, uint32_t *page,
+				   uint32_t *kind)
 {
 	uint32_t bufs = nic_rq_bufs_log(g);
 	uint32_t mask = bufs ? GL(g, RQ_SIZE) - 1 : 0xffff;
@@ -247,13 +247,9 @@ static INLINE uint64_t nic_rx_read(struct gda *g, struct nic_rx *rx,
 	if (MLX5_CQE_COMP && !rx->full) {
 		m = (GLOBAL struct knod_mlx5_mini_cqe8 *)rx->c + rx->d;
 		*len = bswap32(get32(&m->byte_cnt)) & 0xffff;
-		if (ordered)
-			*rss = get32(&m->rx_hash_result);
 		*page = pos & mask;
 	} else {
 		*len = bswap32(get32(&rx->c->byte_cnt)) & 0xffff;
-		if (ordered)
-			*rss = get32(&rx->c->rss_hash_result);
 		*page = wqe_counter(rx->tail);
 		if (bufs)
 			*page = (__builtin_bswap16(get32(rx->c) >> 16) << bufs |

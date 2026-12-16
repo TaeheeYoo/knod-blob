@@ -125,20 +125,17 @@ static INLINE uint32_t nic_rx_polled(struct gda *g, uint32_t run,
  * completion, or another page than @pos is for, is the rings out of step.
  */
 static INLINE uint64_t nic_rx_read(struct gda *g, struct nic_rx *rx,
-				   uint32_t pos, int ordered, uint32_t *len,
-				   uint32_t *rss, uint32_t *page, uint32_t *kind)
+				   uint32_t pos, uint32_t *len, uint32_t *page,
+				   uint32_t *kind)
 {
 	/* The first half whole, in one request, past the caches. */
 	v4u c = *(volatile GLOBAL v4u *)rx->b;
 	uint32_t w = c.x;
 
-	_Static_assert(offsetof(struct knod_bnxt_rx_cmp, opaque) == 4 &&
-		       offsetof(struct knod_bnxt_rx_cmp, rss_hash) == 12,
+	_Static_assert(offsetof(struct knod_bnxt_rx_cmp, opaque) == 4,
 		       "the first half's dwords");
 	*kind = w & KNOD_BNXT_CMP_TYPE;
 	*len = w >> KNOD_BNXT_LEN_SHIFT;
-	if (ordered)
-		*rss = c.w;
 	*page = c.y;
 	return ballot((pos & (GL(g, RQ_SIZE) - 1)) != *page ||
 		      (w & KNOD_BNXT_CMP_TYPE) !=

@@ -1405,20 +1405,14 @@ v4u GDA_FN(gda_init)(ctl_t ctl, uint32_t queue, uint32_t wave)
 }
 
 /*
- * For the ordered engine: each packet's flow - the NIC's RSS hash, folded to
- * 16 bits - where gda_gate() finds it for a program that gives it no keys of
- * its own; a packet without a hash shares key 0 with the rest of those.  Its
- * rank is the pass that runs it, the first, and the first pass's gate tables
- * are cleared before any wave can reach them.
+ * For the ordered engine: a packet's rank is the pass that runs it, the
+ * first, and the first pass's gate tables are cleared before any wave can
+ * reach them.
  */
-static INLINE void gda_rank(struct gda *g, uint32_t rss, uint32_t mine,
-			    uint32_t n, uint32_t *rank)
+static INLINE void gda_rank(struct gda *g, uint32_t mine, uint32_t *rank)
 {
-	uint32_t me = 64 * g->wave + lane_id();
 	uint64_t have = lanes_below(mine);
 
-	if ((have >> lane_id()) & 1)
-		g->meet->key[me] = rss ^ rss >> 16;
 	/* The first pass's tables, before any wave's gate. */
 	order_clear(g->meet, 0);
 	barrier();
@@ -1459,7 +1453,7 @@ static INLINE v16u gda_round_begin(ctl_t ctl, uint32_t queue, uint32_t wave,
 {
 	struct gda g = { .s = s, .packets = (uint64_t)pk_hi << 32 | pk_lo };
 	uint32_t pos, run, n, full, i, waves, idle, len, page, off, idx;
-	uint32_t rank = 0, rss = 0, kind, htx;
+	uint32_t rank = 0, kind, htx;
 	uint64_t mine, page_base, param, ctx, bad;
 	struct nic_rx rx;
 	v16u r;
@@ -1537,10 +1531,10 @@ static INLINE v16u gda_round_begin(ctl_t ctl, uint32_t queue, uint32_t wave,
 	 * both together can take a new owner with the previous byte count.
 	 */
 	ORDER();
-	bad = nic_rx_read(&g, &rx, pos, ordered, &len, &rss, &page, &kind) &
+	bad = nic_rx_read(&g, &rx, pos, &len, &page, &kind) &
 	      lanes_below(mine);
 	if (ordered)
-		gda_rank(&g, rss, mine, n, &rank);
+		gda_rank(&g, mine, &rank);
 	if (bad)
 		gda_sync_dbg(&g, bad, pos, page, kind);
 	page &= GL(&g, RQ_SIZE) - 1;
