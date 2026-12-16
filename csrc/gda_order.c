@@ -25,9 +25,9 @@ static INLINE uint32_t slot(uint32_t key)
  * on, so every pass lets one at least.
  *
  * Its keys are what the program looked up on its way here, KNOD_BLOB_KEY_NONE
- * where it did not, and @writes the ones it may yet write, a bit each; with
- * none the packet's flow, the NIC's RSS hash, stands in, written by a lane
- * KNOD_BLOB_RANK_ACTIVE.
+ * where it did not, and @writes the ones it may yet write, a bit each.  With
+ * none every packet that takes part has the one key, written by a lane
+ * KNOD_BLOB_RANK_ACTIVE: a queue's packets one at a time where one may write.
  */
 uint32_t cfn_gda_gate(uint32_t lds, uint32_t wave, uint32_t flags,
 		      uint32_t pass, uint32_t nkeys, uint32_t k0, uint32_t k1,
@@ -50,7 +50,7 @@ uint32_t cfn_gda_gate(uint32_t lds, uint32_t wave, uint32_t flags,
 		writes &= (1u << n) - 1;
 		act = part && writes;
 	} else {
-		keys[0] = meet->key[me];
+		keys[0] = 0;
 		writes = act;
 		n = 1;
 	}

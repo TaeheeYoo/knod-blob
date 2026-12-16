@@ -122,7 +122,6 @@ struct gda_meet {
 	uint32_t nparked[2];
 	uint32_t any[2][GDA_ORDER_SLOTS];
 	uint32_t wr[2][GDA_ORDER_SLOTS];
-	uint16_t key[KNOD_PERSIST_GDA_WAVES_MAX * 64];	/* each packet's flow */
 };
 _Static_assert(offsetof(struct knod_persistent_control, gda_claim) ==
 	       KNOD_PERSIST_CTL_CLAIM_OFF, "where the engine reads the claim");
