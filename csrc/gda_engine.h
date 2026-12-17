@@ -1316,7 +1316,8 @@ static INLINE void gda_ipsec_out(GLOBAL uint8_t *dst, LDS const uint32_t *fr,
  * a new build.  A wave the queue does not need, or a queue whose rings the NIC
  * did not give us, ends here.
  */
-v4u GDA_FN(gda_init)(ctl_t ctl, uint32_t queue, uint32_t wave)
+static INLINE v4u gda_init(ctl_t ctl, uint32_t queue, uint32_t wave,
+			   int ordered)
 {
 	struct gda g = { .s = 0 };
 	entry_t e;
@@ -1383,12 +1384,16 @@ v4u GDA_FN(gda_init)(ctl_t ctl, uint32_t queue, uint32_t wave)
 	SET(&g, LAST_BOUND, fresh ? 0 : get32(&e->rq_bound));
 	gda_load(&g, ctl, queue, wave);
 
-	/* LDS starts undefined: no stop until wave 0 says so.  Every wave has
-	 * read the entry before wave 0 writes it.
+	/* LDS starts undefined: no stop until wave 0 says so, and the gate's
+	 * tables empty.  Every wave has read the entry before wave 0 writes it.
 	 */
-	if (!wave && !lane_id()) {
-		g.meet->cmd = 0;
-		g.meet->planned = 0;
+	if (!wave) {
+		if (!lane_id()) {
+			g.meet->cmd = 0;
+			g.meet->planned = 0;
+		}
+		if (ordered)
+			order_reset(g.meet);
 	}
 	barrier();
 
@@ -1404,17 +1409,35 @@ v4u GDA_FN(gda_init)(ctl_t ctl, uint32_t queue, uint32_t wave)
 	return (v4u){ g.s, g.packets, g.packets >> 32, 0 };
 }
 
+v4u GDA_FN(gda_init)(ctl_t ctl, uint32_t queue, uint32_t wave)
+{
+	return gda_init(ctl, queue, wave, 0);
+}
+
+v4u GDA_FN(gda_init_ordered)(ctl_t ctl, uint32_t queue, uint32_t wave)
+{
+	return gda_init(ctl, queue, wave, 1);
+}
+
 /*
  * For the ordered engine: a packet's rank is the pass that runs it, the
- * first, and the first pass's gate tables are cleared before any wave can
- * reach them.
+ * first.  Wave 0 moves the epoch on past the last round's passes, and empties
+ * the gate's tables when it runs out, before any wave's gate.
  */
-static INLINE void gda_rank(struct gda *g, uint32_t mine, uint32_t *rank)
+static INLINE void gda_rank(struct gda *g, uint32_t wave, uint32_t mine,
+			    uint32_t *rank)
 {
 	uint64_t have = lanes_below(mine);
+	uint32_t epoch;
 
-	/* The first pass's tables, before any wave's gate. */
-	order_clear(g->meet, 0);
+	if (!uniform32(wave)) {
+		epoch = uniform32(g->meet->epoch) - 256;
+		if (epoch < 255)
+			order_reset(g->meet);
+		else if (!lane_id())
+			g->meet->epoch = epoch;
+		order_clear(g->meet, 0);
+	}
 	barrier();
 
 	*rank = (have >> lane_id()) & 1 ? 0 : KNOD_BLOB_RANK_NONE;
@@ -1534,7 +1557,7 @@ static INLINE v16u gda_round_begin(ctl_t ctl, uint32_t queue, uint32_t wave,
 	bad = nic_rx_read(&g, &rx, pos, &len, &page, &kind) &
 	      lanes_below(mine);
 	if (ordered)
-		gda_rank(&g, mine, &rank);
+		gda_rank(&g, wave, mine, &rank);
 	if (bad)
 		gda_sync_dbg(&g, bad, pos, page, kind);
 	page &= GL(&g, RQ_SIZE) - 1;

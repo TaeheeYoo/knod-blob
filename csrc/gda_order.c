@@ -38,8 +38,9 @@ uint32_t cfn_gda_gate(uint32_t lds, uint32_t wave, uint32_t flags,
 		      uint32_t k6, uint32_t k7, uint32_t writes)
 {
 	LDS struct gda_meet *meet = meet_at(lds);
-	uint32_t me = 64 * uniform32(wave) + lane_id();
 	uint32_t p = uniform32(pass) & 1, n = uniform32(nkeys), j, h;
+	uint32_t me = (uniform32(meet->epoch) - uniform32(pass)) << 8 |
+		      (64 * uniform32(wave) + lane_id());
 	uint32_t keys[KNOD_BLOB_GATE_KEYS] = { k0, k1, k2, k3, k4, k5, k6, k7 };
 	int part = (flags & KNOD_BLOB_RANK_MASK) == uniform32(pass) &&
 		   (flags & (KNOD_BLOB_RANK_REACHED | KNOD_BLOB_RANK_ACTIVE));
@@ -55,7 +56,7 @@ uint32_t cfn_gda_gate(uint32_t lds, uint32_t wave, uint32_t flags,
 		writes = act;
 		n = 1;
 	}
-	/* The next pass's, which nobody reads until it. */
+	/* The next pass's counts, which nobody reads until it. */
 	order_clear(meet, p ^ 1);
 
 #pragma clang loop unroll(full)
@@ -63,11 +64,11 @@ uint32_t cfn_gda_gate(uint32_t lds, uint32_t wave, uint32_t flags,
 		if (j >= n || !part || keys[j] == KNOD_BLOB_KEY_NONE)
 			continue;
 		h = slot(keys[j]);
-		__scoped_atomic_fetch_min(&meet->any[p][h], me,
+		__scoped_atomic_fetch_min(&meet->any[h], me,
 					  __ATOMIC_RELAXED,
 					  __MEMORY_SCOPE_WRKGRP);
 		if ((writes >> j) & 1)
-			__scoped_atomic_fetch_min(&meet->wr[p][h], me,
+			__scoped_atomic_fetch_min(&meet->wr[h], me,
 						  __ATOMIC_RELAXED,
 						  __MEMORY_SCOPE_WRKGRP);
 	}
@@ -92,7 +93,7 @@ uint32_t cfn_gda_gate(uint32_t lds, uint32_t wave, uint32_t flags,
 			continue;
 		h = slot(keys[j]);
 		w = (writes >> j) & 1;
-		held |= meet->wr[p][h] < me || (w && meet->any[p][h] < me);
+		held |= meet->wr[h] < me || (w && meet->any[h] < me);
 	}
 	held = held && part;
 	helds = ballot(held);
