@@ -95,6 +95,12 @@ _Static_assert(GL_COUNT <= 64, "a lane each");
 /* The gate's key slots: keys that share one only wait for each other. */
 #define GDA_ORDER_SLOTS		256
 #define GDA_ORDER_NONE		0xffffffffu
+/* A pass's epoch, over the 8 bits of a packet's place in the round, from
+ * below GDA_ORDER_NONE's down: a round's passes take 256 of them.
+ */
+#define GDA_ORDER_EPOCH_TOP	0xfffffeu
+_Static_assert(KNOD_PERSIST_GDA_WAVES_MAX * 64 <= 256,
+	       "a packet's place in the round under the epoch");
 
 struct gda_meet {
 	uint32_t cmd;		/* nonzero: stop */
@@ -115,13 +121,17 @@ struct gda_meet {
 	uint32_t t[KNOD_PERSIST_GDA_WAVES_MAX];	/* ...its last GL_TITLE, or 0 */
 	/* The ordered engine's alone, past what the other has: by a pass's
 	 * parity, the packets the gate saw about to write and those it held
-	 * back, and on each of its keys the earliest packet to touch it and
-	 * the earliest about to write it.  A pass clears the next one's.
+	 * back, which a pass clears the next one's of.  On each of its keys
+	 * the earliest packet to touch it and the earliest about to write it,
+	 * as the pass's epoch over the packet's place in the round: the epoch
+	 * counts down, so what an earlier pass left there is above anything
+	 * this one puts, and reads as nobody.
 	 */
 	uint32_t nact[2];
 	uint32_t nparked[2];
-	uint32_t any[2][GDA_ORDER_SLOTS];
-	uint32_t wr[2][GDA_ORDER_SLOTS];
+	uint32_t epoch;		/* the round's first pass's */
+	uint32_t any[GDA_ORDER_SLOTS];
+	uint32_t wr[GDA_ORDER_SLOTS];
 };
 _Static_assert(offsetof(struct knod_persistent_control, gda_claim) ==
 	       KNOD_PERSIST_CTL_CLAIM_OFF, "where the engine reads the claim");
@@ -265,19 +275,26 @@ static INLINE LDS struct gda_meet *meet_at(uint32_t off)
 	return (LDS struct gda_meet *)(uintptr_t)uniform32(off);
 }
 
-/* A pass's tables and counts, empty, by every wave's lanes together. */
+/* A pass's counts, empty. */
 static INLINE void order_clear(LDS struct gda_meet *meet, uint32_t parity)
 {
-	uint32_t i;
-
-	for (i = lane_id(); i < GDA_ORDER_SLOTS; i += 64) {
-		meet->any[parity][i] = GDA_ORDER_NONE;
-		meet->wr[parity][i] = GDA_ORDER_NONE;
-	}
 	if (!lane_id()) {
 		meet->nact[parity] = 0;
 		meet->nparked[parity] = 0;
 	}
+}
+
+/* The gate's tables empty and the epoch at its top, by one wave's lanes. */
+static INLINE void order_reset(LDS struct gda_meet *meet)
+{
+	uint32_t i;
+
+	for (i = lane_id(); i < GDA_ORDER_SLOTS; i += 64) {
+		meet->any[i] = GDA_ORDER_NONE;
+		meet->wr[i] = GDA_ORDER_NONE;
+	}
+	if (!lane_id())
+		meet->epoch = GDA_ORDER_EPOCH_TOP;
 }
 
 /* The highest @v among @lanes, all lanes together. */

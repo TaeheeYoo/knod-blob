@@ -102,7 +102,11 @@
 	s_mov_b32 s[E_QUEUE], s13
 	s_mov_b64 s[E_CTL:E_CTL+1], s[8:9]
 
+.if \ordered
+	ENGINE_CALL gda_init_ordered_\nic
+.else
 	ENGINE_CALL gda_init_\nic
+.endif
 	v_mov_b32 v[GS], v0
 	v_mov_b32 v[GS+1], v1
 	v_mov_b32 v[GS+2], v2
