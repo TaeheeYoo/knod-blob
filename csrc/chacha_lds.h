@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * ChaCha20-Poly1305 (rfc7539esp) on a wave's copy of a payload in LDS, a
- * lane per 64-byte block: what the GDA crypto pool and knod_crypto's
+ * lane per 64-byte block: what the GDE crypto pool and knod_crypto's
  * kernel both seal and open with.
  */
 #ifndef KNOD_CHACHA_LDS_H
@@ -10,7 +10,7 @@
 #include "chacha_poly.h"
 
 /* Four bytes from byte @b of an LDS copy, wherever they start. */
-static INLINE uint32_t gda_lds32u(LDS const uint32_t *fr, uint32_t b)
+static INLINE uint32_t gde_lds32u(LDS const uint32_t *fr, uint32_t b)
 {
 	uint32_t a = b >> 2;
 
@@ -19,10 +19,10 @@ static INLINE uint32_t gda_lds32u(LDS const uint32_t *fr, uint32_t b)
 }
 
 /* ds_swizzle's pattern for the lane @x away in each 32: and 0x1f, or 0. */
-#define GDA_SWIZZLE_XOR(x)	((x) << 10 | 0x1f)
+#define GDE_SWIZZLE_XOR(x)	((x) << 10 | 0x1f)
 
 /* @h times @r plus the lane @pattern names's, then @r squared. */
-#define gda_poly_tree(h, r, pattern)	do {				\
+#define gde_poly_tree(h, r, pattern)	do {				\
 	uint32_t __i, __o[5];						\
 									\
 	for (__i = 0; __i < 5; __i++)					\
@@ -36,7 +36,7 @@ static INLINE uint32_t gda_lds32u(LDS const uint32_t *fr, uint32_t b)
 } while (0)
 
 /*
- * ChaCha20-Poly1305 (rfc7539esp) for gda_ipsec_rx(), on the frame's copy in
+ * ChaCha20-Poly1305 (rfc7539esp) for gde_ipsec_rx(), on the frame's copy in
  * LDS: @fr, its payload the words from @pw.  @key is the SA's, the nonce its
  * salt and the packet's IV.  Poly1305's one-time key is block 0, so its
  * powers of r are the wave's to make: a lane takes every 64th sixteen bytes
@@ -44,7 +44,7 @@ static INLINE uint32_t gda_lds32u(LDS const uint32_t *fr, uint32_t b)
  * from the end, and the lanes' sums are added up.  Then a lane decrypts a
  * 64-byte block of the copy, which goes to the host from there.
  */
-static INLINE void gda_chacha_xor(LDS uint32_t *fr, uint32_t pw,
+static INLINE void gde_chacha_xor(LDS uint32_t *fr, uint32_t pw,
 				  const uint32_t key[8],
 				  const uint32_t nonce[3], uint32_t clen,
 				  uint32_t lane)
@@ -73,28 +73,28 @@ static INLINE void gda_chacha_xor(LDS uint32_t *fr, uint32_t pw,
  * The tag covers @alen bytes of AAD first, up to 16, @aad's words zero past
  * them.  Whether the tag failed.
  */
-static INLINE uint32_t gda_chacha_aead(LDS uint32_t *fr, uint32_t pw,
+static INLINE uint32_t gde_chacha_aead(LDS uint32_t *fr, uint32_t pw,
 				       uint32_t iv,
 				       const uint32_t key[8], uint32_t salt,
 				       const uint32_t aad[4], uint32_t alen,
 				       uint32_t clen, uint32_t lane,
 				       GLOBAL uint32_t *dbg, int seal)
 {
-	uint32_t nonce[3], blk[16], s[4], w[4], tag[4], t = gda_cyc();
+	uint32_t nonce[3], blk[16], s[4], w[4], tag[4], t = gde_cyc();
 	uint32_t n = (clen + 15) / 16, ab = alen ? 1 : 0, nb = n + 1 + ab;
 	uint32_t i, k, kk, pad, c, fail, b;
 	struct poly r, cur, h, p, cv;
 
 	nonce[0] = salt;
-	nonce[1] = uniform32(gda_lds32u(fr, iv));
-	nonce[2] = uniform32(gda_lds32u(fr, iv + 4));
+	nonce[1] = uniform32(gde_lds32u(fr, iv));
+	nonce[2] = uniform32(gde_lds32u(fr, iv + 4));
 
 	chacha20_block(blk, key, 0, nonce);
 	poly_r(&r, blk);
 	for (i = 0; i < 4; i++)
 		s[i] = blk[4 + i];
 	if (seal)
-		gda_chacha_xor(fr, pw, key, nonce, clen, lane);
+		gde_chacha_xor(fr, pw, key, nonce, clen, lane);
 
 	/* r^64, for each lane's Horner. */
 	cur = r;
@@ -136,11 +136,11 @@ static INLINE uint32_t gda_chacha_aead(LDS uint32_t *fr, uint32_t pw,
 	 * the halves.  Times r once more, the last piece's power being 1.
 	 */
 	cur = r;
-	gda_poly_tree(&h, &cur, GDA_SWIZZLE_XOR(1));
-	gda_poly_tree(&h, &cur, GDA_SWIZZLE_XOR(2));
-	gda_poly_tree(&h, &cur, GDA_SWIZZLE_XOR(4));
-	gda_poly_tree(&h, &cur, GDA_SWIZZLE_XOR(8));
-	gda_poly_tree(&h, &cur, GDA_SWIZZLE_XOR(16));
+	gde_poly_tree(&h, &cur, GDE_SWIZZLE_XOR(1));
+	gde_poly_tree(&h, &cur, GDE_SWIZZLE_XOR(2));
+	gde_poly_tree(&h, &cur, GDE_SWIZZLE_XOR(4));
+	gde_poly_tree(&h, &cur, GDE_SWIZZLE_XOR(8));
+	gde_poly_tree(&h, &cur, GDE_SWIZZLE_XOR(16));
 	for (i = 0; i < 5; i++)
 		p.l[i] = __builtin_amdgcn_readlane(h.l[i], 32);
 	poly_mul(&h, &h, &cur);
@@ -161,18 +161,18 @@ static INLINE uint32_t gda_chacha_aead(LDS uint32_t *fr, uint32_t pw,
 	}
 	fail = 0;
 	for (i = 0; i < 4; i++)
-		fail |= tag[i] != gda_lds32u(fr, 4 * pw + clen + 4 * i);
-	gda_prof(dbg, GDA_PROF_POLY, t);
-	t = gda_cyc();
+		fail |= tag[i] != gde_lds32u(fr, 4 * pw + clen + 4 * i);
+	gde_prof(dbg, GDE_PROF_POLY, t);
+	t = gde_cyc();
 
-	gda_chacha_xor(fr, pw, key, nonce, clen, lane);
+	gde_chacha_xor(fr, pw, key, nonce, clen, lane);
 
-	gda_prof(dbg, GDA_PROF_DECRYPT, t);
+	gde_prof(dbg, GDE_PROF_DECRYPT, t);
 	return uniform32(fail);
 }
 
-/* gda_chacha_aead() on an ESP packet's: its SPI and sequence the AAD. */
-static INLINE uint32_t gda_chacha_rx(LDS uint32_t *fr, uint32_t pw,
+/* gde_chacha_aead() on an ESP packet's: its SPI and sequence the AAD. */
+static INLINE uint32_t gde_chacha_rx(LDS uint32_t *fr, uint32_t pw,
 				     uint32_t iv,
 				     const uint32_t key[8], uint32_t salt,
 				     uint32_t spi, uint32_t seq, uint32_t clen,
@@ -181,7 +181,7 @@ static INLINE uint32_t gda_chacha_rx(LDS uint32_t *fr, uint32_t pw,
 {
 	const uint32_t aad[4] = { spi, seq, 0, 0 };
 
-	return gda_chacha_aead(fr, pw, iv, key, salt, aad, 8, clen, lane, dbg,
+	return gde_chacha_aead(fr, pw, iv, key, salt, aad, 8, clen, lane, dbg,
 			       seal);
 }
 

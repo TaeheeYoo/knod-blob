@@ -2,7 +2,7 @@
 //
 // knod_crypto's kernel, KNOD_BLOB_CRYPTO_KERNEL: a batch of AEAD requests, a
 // workgroup of one wave each, as include/uapi/linux/knod_crypto.h has it.
-// The host dispatches it with the GDA engine's kernel descriptor layout -
+// The host dispatches it with the GDE engine's kernel descriptor layout -
 // kernarg at s[8:9], the workgroup at s12, gfx10's scratch wave offset at
 // s14 - and it calls cfn_crypto_kernel(args, workgroup, lds) and ends.
 

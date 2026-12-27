@@ -10,13 +10,13 @@ generation and installed as firmware.
 
 Most of it is C, compiled by clang for the GPU:
 
-- `csrc/gda_engine.h` — the GDA engine: one persistent workgroup per queue
+- `csrc/gde_engine.h` — the GDE engine: one persistent workgroup per queue
   runs the NIC's rings, every round taking packets off the CQ, calling the
   program, and sending, passing or dropping what it decided.  What a NIC's
-  rings look like is its `csrc/nic_<vendor>.h`'s, and `csrc/gda_<format>.c`
+  rings look like is its `csrc/nic_<vendor>.h`'s, and `csrc/gde_<format>.c`
   puts the two together into the engine for one NIC format
   (`KNOD_PERSIST_FMT_*`); every format's engine is in every build, and the
-  kernel runs the NIC's.  `csrc/gda.h` is what they share, `csrc/gda_order.c`
+  kernel runs the NIC's.  `csrc/gde.h` is what they share, `csrc/gde_order.c`
   the ordered engine's gate.
 - `csrc/map_hash.c`, `csrc/map_array.c` — the map lookups, updates and
   deletes a program calls in place of the BPF helpers.
@@ -28,10 +28,10 @@ out: arguments from v0, nothing it keeps below v64 or s34.
 
 What is left in assembly is what C cannot be:
 
-- `src/gda_engine.inc` — the kernel's entry: scratch set up, then the
-  engine's functions and the program called in turn; `src/gda_engine.S` and
-  `src/gda_engine_ordered.S` make one per NIC format.
-- `src/gda_rx.S` — the program that runs when none is attached: pass all.
+- `src/gde_engine.inc` — the kernel's entry: scratch set up, then the
+  engine's functions and the program called in turn; `src/gde_engine.S` and
+  `src/gde_engine_ordered.S` make one per NIC format.
+- `src/gde_rx.S` — the program that runs when none is attached: pass all.
 
 `tools/cfn.py` turns clang's assembly into bodies, and every C function but
 the engine's own into a routine `knod_<fn>` the JIT calls; it refuses one that

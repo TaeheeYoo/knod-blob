@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * The GDA engine's bnxt part (KNOD_PERSIST_FMT_BNXT_P5, _P7): an RX ring and
+ * The GDE engine's bnxt part (KNOD_PERSIST_FMT_BNXT_P5, _P7): an RX ring and
  * its CQ, a TX ring and its CQ, and no doorbell records - every ring rings at
- * the one doorbell register.  The hooks gda_engine.h calls.  BNXT_GEN says
+ * the one doorbell register.  The hooks gde_engine.h calls.  BNXT_GEN says
  * which: P7 puts the ring's pass in a doorbell's index, completes RX in its
  * V3 format and can complete TX coalesced.
  *
@@ -13,7 +13,7 @@
 #ifndef KNOD_BLOB_NIC_BNXT_H
 #define KNOD_BLOB_NIC_BNXT_H
 
-#include "gda.h"
+#include "gde.h"
 #include "bnxt.h"
 
 #if BNXT_GEN != 5 && BNXT_GEN != 7
@@ -44,7 +44,7 @@ static inline GLOBAL uint8_t *bnxt_cmp_at(GLOBAL uint8_t *cq, uint32_t pos,
 /* bnxt: every ring of the function rings at the one doorbell, which ring in
  * the key's high half and its index in the low.  Lane 0's.
  */
-static INLINE void bnxt_ring(struct gda *g, uint32_t key, uint32_t idx)
+static INLINE void bnxt_ring(struct gde *g, uint32_t key, uint32_t idx)
 {
 	put64((GLOBAL void *)GL64(g, DB), (uint64_t)KEY(g, key) << 32 | idx);
 }
@@ -58,12 +58,12 @@ static inline uint32_t bnxt_db_idx(uint32_t at, uint32_t mask)
 	       (BNXT_GEN == 7 && (at & (mask + 1)) ? KNOD_BNXT_DB_EPOCH : 0);
 }
 
-static inline uint32_t nic_rq_bufs_log(struct gda *g)
+static inline uint32_t nic_rq_bufs_log(struct gde *g)
 {
 	return 0;
 }
 
-static INLINE void nic_load(struct gda *g, entry_t e)
+static INLINE void nic_load(struct gde *g, entry_t e)
 {
 	SET(g, RQ_RING_MASK, (1u << get32(&e->rq_ring_log)) - 1);
 	SET_KEY(g, e, KNOD_PERSIST_DB_RQ);
@@ -75,7 +75,7 @@ static INLINE void nic_load(struct gda *g, entry_t e)
 /* Every RQ entry, each with the page it always holds; the first RQ_SIZE of
  * them posted.
  */
-static INLINE void nic_rx_post(struct gda *g)
+static INLINE void nic_rx_post(struct gde *g)
 {
 	uint32_t size = GL(g, RQ_SIZE), frag = get32(&g->entry->frag);
 	uint32_t i, p;
@@ -84,7 +84,7 @@ static INLINE void nic_rx_post(struct gda *g)
 		uint64_t a;
 
 		p = i & (size - 1);
-		a = gda_page_dma(g, p) + gda_page_off(g, p);
+		a = gde_page_dma(g, p) + gde_page_off(g, p);
 		put128(g->ring + KNOD_PERSIST_RING_RQ_OFF +
 		       (i << KNOD_BNXT_BD_SHIFT),
 		       (v4u){ frag << KNOD_BNXT_LEN_SHIFT |
@@ -104,7 +104,7 @@ struct nic_rx {
 /* Completion @pos: both its halves, entries 2 @pos and the next, each with a
  * valid bit.
  */
-static INLINE int nic_rx_poll(struct gda *g, uint32_t pos, struct nic_rx *rx)
+static INLINE int nic_rx_poll(struct gde *g, uint32_t pos, struct nic_rx *rx)
 {
 	uint32_t log = GL(g, CQ_LOG), w;
 
@@ -115,7 +115,7 @@ static INLINE int nic_rx_poll(struct gda *g, uint32_t pos, struct nic_rx *rx)
 	       bnxt_ours(w, 2 * pos + 1, log);
 }
 
-static INLINE uint32_t nic_rx_polled(struct gda *g, uint32_t run,
+static INLINE uint32_t nic_rx_polled(struct gde *g, uint32_t run,
 				     struct nic_rx *rx)
 {
 	return run;
@@ -124,7 +124,7 @@ static INLINE uint32_t nic_rx_polled(struct gda *g, uint32_t run,
 /* The RX descriptor's opaque is its page.  Anything but a plain RX
  * completion, or another page than @pos is for, is the rings out of step.
  */
-static INLINE uint64_t nic_rx_read(struct gda *g, struct nic_rx *rx,
+static INLINE uint64_t nic_rx_read(struct gde *g, struct nic_rx *rx,
 				   uint32_t pos, uint32_t *len, uint32_t *page,
 				   uint32_t *kind)
 {
@@ -146,7 +146,7 @@ static INLINE uint64_t nic_rx_read(struct gda *g, struct nic_rx *rx,
 /* Completion @pos's checksums, out of its second half: whether the NIC
  * checked the L4 one, the inner one under a tunnel too, and found it good.
  */
-static INLINE uint32_t nic_rx_csum(struct gda *g, uint32_t pos)
+static INLINE uint32_t nic_rx_csum(struct gde *g, uint32_t pos)
 {
 	GLOBAL struct knod_bnxt_rx_cmp_ext *x = (GLOBAL struct knod_bnxt_rx_cmp_ext *)
 		bnxt_cmp_at(g->ring + KNOD_PERSIST_RING_CQ_OFF, 2 * pos + 1,
@@ -160,7 +160,7 @@ static INLINE uint32_t nic_rx_csum(struct gda *g, uint32_t pos)
 	       (flags & KNOD_BNXT_RX_T_L4_CS_CALC ? KNOD_PERSIST_PASS_CSUM_INNER : 0);
 }
 
-static INLINE void nic_rx_retire(struct gda *g, uint32_t pos)
+static INLINE void nic_rx_retire(struct gde *g, uint32_t pos)
 {
 }
 
@@ -183,7 +183,7 @@ static INLINE uint32_t bnxt_cq_slack(uint32_t entries, uint32_t held)
  * NIC three quarters of it ahead.  Both go to the one register in the order
  * written, so nothing waits between them.
  */
-static INLINE void nic_rx_release(struct gda *g, uint32_t ci, uint32_t bound)
+static INLINE void nic_rx_release(struct gde *g, uint32_t ci, uint32_t bound)
 {
 	uint32_t log = GL(g, CQ_LOG), size = GL(g, RQ_SIZE);
 	int cq, rq;
@@ -207,7 +207,7 @@ static INLINE void nic_rx_release(struct gda *g, uint32_t ci, uint32_t bound)
 /* What the NIC has sent, off the TX CQ: SQ_CC and TX_CI move.  One completion
  * a round, on its last descriptor.
  */
-static INLINE void nic_tx_reap(struct gda *g, uint32_t pc)
+static INLINE void nic_tx_reap(struct gde *g, uint32_t pc)
 {
 	uint32_t ci = GL(g, TX_CI), log = GL(g, TX_CQ_LOG);
 	uint32_t pos = ci + lane_id(), n, done;
@@ -249,12 +249,12 @@ static INLINE void nic_tx_reap(struct gda *g, uint32_t pc)
 /* bnxt's: one descriptor a packet, its counter in the opaque that comes back
  * in the completion, and only the round's last asking for one.
  */
-static INLINE void nic_tx_post(struct gda *g, uint32_t counter, uint32_t page,
+static INLINE void nic_tx_post(struct gde *g, uint32_t counter, uint32_t page,
 			       uint32_t off, uint32_t len, int signal)
 {
 	GLOBAL uint8_t *bd = (GLOBAL uint8_t *)GL64(g, SQ) +
 		((counter & GL(g, SQ_MASK)) << KNOD_BNXT_BD_SHIFT);
-	uint64_t addr = gda_page_dma(g, page) + off;
+	uint64_t addr = gde_page_dma(g, page) + off;
 	uint32_t hint = len >> 9;
 
 	/* What bnxt_lhint_arr[] has: up to 512, 1023, 2047 and the rest. */
@@ -268,24 +268,24 @@ static INLINE void nic_tx_post(struct gda *g, uint32_t counter, uint32_t page,
 }
 
 /* Wave 0's: the SQ up to @pc, every descriptor already out. */
-static INLINE void nic_tx_ring(struct gda *g, uint32_t pc)
+static INLINE void nic_tx_ring(struct gde *g, uint32_t pc)
 {
 	if (!lane_id())
 		bnxt_ring(g, KNOD_PERSIST_DB_SQ,
 			  bnxt_db_idx(pc, GL(g, SQ_MASK)));
 }
 
-static INLINE uint32_t nic_tx_fits(struct gda *g, uint32_t left)
+static INLINE uint32_t nic_tx_fits(struct gde *g, uint32_t left)
 {
 	return left;
 }
 
-static INLINE uint32_t nic_tx_used(struct gda *g, uint32_t pc, uint32_t n)
+static INLINE uint32_t nic_tx_used(struct gde *g, uint32_t pc, uint32_t n)
 {
 	return n;
 }
 
-static INLINE void nic_tx_round(struct gda *g, uint32_t pc, uint32_t n,
+static INLINE void nic_tx_round(struct gde *g, uint32_t pc, uint32_t n,
 				uint32_t r, uint32_t page, uint32_t off,
 				uint32_t len, uint32_t pos)
 {
@@ -294,7 +294,7 @@ static INLINE void nic_tx_round(struct gda *g, uint32_t pc, uint32_t n,
 	      4 * ((pc + r) & GL(g, SQ_MASK)), pos);
 }
 
-static INLINE uint32_t nic_tx_close(struct gda *g, uint32_t pc, uint32_t n)
+static INLINE uint32_t nic_tx_close(struct gde *g, uint32_t pc, uint32_t n)
 {
 	pc += n;
 	nic_tx_ring(g, pc);

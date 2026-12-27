@@ -13,9 +13,9 @@
 #include "common.inc"
 
 	.text
-	.globl knod_gda_rx_kernel
+	.globl knod_gde_rx_kernel
 	.p2align 2
-knod_gda_rx_kernel:
+knod_gde_rx_kernel:
 	v_mov_b32 v[BPF_R0], XDP_PASS
 	s_setpc_b64 s[KNOD_BLOB_PRO_RET_SREG:KNOD_BLOB_PRO_RET_SREG+1]
-	.size knod_gda_rx_kernel, . - knod_gda_rx_kernel
+	.size knod_gde_rx_kernel, . - knod_gde_rx_kernel

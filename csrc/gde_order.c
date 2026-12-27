@@ -3,7 +3,7 @@
  * The gate an ordered program parks its lanes at, whatever the NIC: a routine
  * the program calls, not the engine.
  */
-#include "gda.h"
+#include "gde.h"
 
 /* A key's slot: keys come hashed or as a 16-bit flow, so mix them again and
  * take the top.
@@ -14,7 +14,7 @@ static INLINE uint32_t slot(uint32_t key)
 }
 
 /*
- * Where an ordered program decides which lanes go on (KNOD_BLOB_GDA_GATE), in
+ * Where an ordered program decides which lanes go on (KNOD_BLOB_GDE_GATE), in
  * every pass, for the lanes the pass ran.  A lane that took part - read what
  * the order is for, or is about to write it - goes on only once no earlier
  * packet still waiting may write a key it has, nor, on a key it may write
@@ -32,12 +32,12 @@ static INLINE uint32_t slot(uint32_t key)
  * that takes part has the one key, written by a lane KNOD_BLOB_RANK_ACTIVE: a
  * queue's packets one at a time where one may write.
  */
-uint32_t cfn_gda_gate(uint32_t lds, uint32_t wave, uint32_t flags,
+uint32_t cfn_gde_gate(uint32_t lds, uint32_t wave, uint32_t flags,
 		      uint32_t pass, uint32_t nkeys, uint32_t k0, uint32_t k1,
 		      uint32_t k2, uint32_t k3, uint32_t k4, uint32_t k5,
 		      uint32_t k6, uint32_t k7, uint32_t writes)
 {
-	LDS struct gda_meet *meet = meet_at(lds);
+	LDS struct gde_meet *meet = meet_at(lds);
 	uint32_t p = uniform32(pass) & 1, n = uniform32(nkeys), j, h;
 	uint32_t me = (uniform32(meet->epoch) - uniform32(pass)) << 8 |
 		      (64 * uniform32(wave) + lane_id());
@@ -84,7 +84,7 @@ uint32_t cfn_gda_gate(uint32_t lds, uint32_t wave, uint32_t flags,
 	 * round can need.
 	 */
 	if (!uniform32(meet->nact[p]) ||
-	    uniform32(pass) >= KNOD_PERSIST_GDA_WAVES_MAX * 64 - 1)
+	    uniform32(pass) >= KNOD_PERSIST_GDE_WAVES_MAX * 64 - 1)
 		return 0;
 
 #pragma clang loop unroll(full)
