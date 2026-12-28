@@ -5,7 +5,8 @@
  * into the RX buffer's page of its slot in the host TX ring, at the offset
  * the engine works out for it as for a NIC's, and moves the producer; the
  * engine takes them in order, as completions, and hands the slots back
- * through the ring's consumer.  No SQ: XDP_TX drops.
+ * through the ring's consumer.  No SQ: an XDP_TX goes up as a PASS, for the
+ * other end.
  */
 #ifndef KNOD_BLOB_NIC_HOST_H
 #define KNOD_BLOB_NIC_HOST_H
@@ -14,6 +15,10 @@
 
 #define NIC_SQ_SPARE		0
 #define NIC_TX_INLINE_MAX	0
+/* No SQ: an XDP_TX goes up with the PASS packets, for the host to put through
+ * the pair's other end, which receives it as veth's peer would.
+ */
+#define NIC_TX_AS_PASS		1
 
 static inline void nic_tx_plan(struct gde *g, uint32_t big)
 {
