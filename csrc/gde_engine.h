@@ -1692,7 +1692,7 @@ v4u GDE_FN(gde_claimed)(ctl_t ctl, uint32_t queue, uint32_t wave, uint32_t s,
 	struct gde g = { .s = s, .packets = (uint64_t)pk_hi << 32 | pk_lo };
 	uint64_t live = (uint64_t)uniform32(hi) << 32 | uniform32(lo);
 	uint32_t t0 = gde_prof_t0(), ppc, pcc, room, pbase = 0, jbase = 0;
-	uint32_t jtotal = 0, from, slot, j, i, p, meta = 0, tj;
+	uint32_t jtotal = 0, from, slot, j, i, p, meta = 0, tj, ps, head;
 	GLOBAL struct knod_persistent_gde_job *jb;
 	GLOBAL uint64_t *st;
 	uint64_t pass, mine;
@@ -1702,6 +1702,8 @@ v4u GDE_FN(gde_claimed)(ctl_t ctl, uint32_t queue, uint32_t wave, uint32_t s,
 	ctl = (ctl_t)uniform64((uint64_t)ctl);
 	gde_load(&g, ctl, uniform32(queue), uniform32(wave));
 	jt = (jobs_t)uniform64(get64(&g.entry->jobs));
+	ps = uniform32(get32(&g.entry->pass_shift));
+	head = uniform32(get32(&g.entry->pass_head));
 	pass = ballot(((live >> lane_id()) & 1) && GDE_TO_HOST(verdict));
 
 	/* The PASS slots, as gde_round_end() would have them. */
@@ -1729,7 +1731,8 @@ v4u GDE_FN(gde_claimed)(ctl_t ctl, uint32_t queue, uint32_t wave, uint32_t s,
 
 	/* The claimed ones with a slot, and each one's job. */
 	mine = ballot(jt && kind && ((pass >> lane_id()) & 1) && slot < room &&
-		      off + len + 32 <= 1u << GL(&g, PAGE_SHIFT));
+		      off + len + 32 <= 1u << GL(&g, PAGE_SHIFT) &&
+		      head + 15 + len + 32 <= 1u << ps);
 	if (!lane_id())
 		g.meet->c[g.wave] = __builtin_popcountll(mine);
 	barrier();
@@ -1749,8 +1752,8 @@ v4u GDE_FN(gde_claimed)(ctl_t ctl, uint32_t queue, uint32_t wave, uint32_t s,
 		put64(&jb->src, (uint64_t)GL64(&g, RX_BASE) +
 			((uint64_t)page << GL(&g, PAGE_SHIFT)) + from);
 		put64(&jb->dst, (uint64_t)GL64(&g, PASS_STAGE) +
-			((uint64_t)((ppc + slot) & GL(&g, PASS_MASK)) <<
-			 GL(&g, PAGE_SHIFT)) + from);
+			((uint64_t)((ppc + slot) & GL(&g, PASS_MASK)) << ps) +
+			head);
 		put32(&jb->offlen, (off & 15) | len << 16);
 		put32(&jb->copy, ((off + len + 15) & ~15u) - from);
 		put32(&jb->kind, kind);
@@ -1804,7 +1807,7 @@ v4u GDE_FN(gde_round_end)(ctl_t ctl, uint32_t queue, uint32_t wave,
 	struct gde g = { .s = s, .packets = (uint64_t)pk_hi << 32 | pk_lo };
 	uint64_t live = (uint64_t)uniform32(hi) << 32 | uniform32(lo);
 	uint32_t pc, cc, left, ppc, pbase = 0, ptotal = 0, i, p, n, pos;
-	uint32_t room, pcc, slot, planned, csum, t0 = gde_prof_t0();
+	uint32_t room, pcc, slot, planned, csum, t0 = gde_prof_t0(), ps, head;
 	int in = (live >> lane_id()) & 1;
 	uint64_t tx, pass, copy;
 	struct gde_share x;
@@ -1884,14 +1887,18 @@ v4u GDE_FN(gde_round_end)(ctl_t ctl, uint32_t queue, uint32_t wave,
 		nic_tx_round(&g, pc, x.given, x.base + rank(tx), page, off,
 			     len, pos);
 
-	/* The packets that pass and find a slot go to it, at their offset in
-	 * the RX page, one at a time with the whole wave on each: a lane per
+	/* The packets that pass and find a slot go to it, pass_head into it
+	 * and the same past a 16-byte line as in the RX page, so that a run of
+	 * entries is one run of bytes for the host to copy out at once; one at
+	 * a time with the whole wave on each: a lane per
 	 * sixteen bytes, so each access is the packet's next kilobyte in one
 	 * piece rather than sixty-four pieces of sixty-four packets.  Then
 	 * each lane's entry.  The RX pages are free once this round ends.  A
 	 * packet a stage put in its slot already is not copied.
 	 */
 	slot = (ppc + pbase + rank(pass)) & GL(&g, PASS_MASK);
+	ps = uniform32(get32(&g.entry->pass_shift));
+	head = uniform32(get32(&g.entry->pass_head));
 	copy = ballot(((pass >> lane_id()) & 1) && pbase + rank(pass) < room &&
 		      !(meta & GDE_PASS_STAGED));
 	while (copy) {
@@ -1906,8 +1913,8 @@ v4u GDE_FN(gde_round_end)(ctl_t ctl, uint32_t queue, uint32_t wave,
 		      ((uint64_t)__builtin_amdgcn_readlane(page, l) <<
 		       GL(&g, PAGE_SHIFT)) + from;
 		dst = (GLOBAL uint8_t *)GL64(&g, PASS_STAGE) +
-		      ((uint64_t)__builtin_amdgcn_readlane(slot, l) <<
-		       GL(&g, PAGE_SHIFT)) + from;
+		      ((uint64_t)__builtin_amdgcn_readlane(slot, l) << ps) +
+		      head;
 		gde_copy(dst, src, to - from);
 	}
 	csum = pass ? nic_rx_csum(&g, pos) : 0;
@@ -1915,7 +1922,7 @@ v4u GDE_FN(gde_round_end)(ctl_t ctl, uint32_t queue, uint32_t wave,
 		csum |= KNOD_PERSIST_PASS_TX;
 	if (((pass >> lane_id()) & 1) && pbase + rank(pass) < room)
 		put64((GLOBAL uint64_t *)GL64(&g, PASS_RING) + slot,
-		      (uint64_t)(off | len << 16) << 32 | csum |
+		      (uint64_t)((head + (off & 15)) | len << 16) << 32 | csum |
 		      (meta & ~GDE_PASS_STAGED));
 	nic_rx_retire(&g, pos);
 
