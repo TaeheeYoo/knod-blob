@@ -5,7 +5,8 @@
  * into the RX buffer's page of its slot in the host TX ring, at the offset
  * the engine works out for it as for a NIC's, and moves the producer; the
  * engine takes them in order, as completions, and hands the slots back
- * through the ring's consumer.  No SQ: XDP_TX drops.
+ * through the ring's consumer.  No SQ: an XDP_TX goes up as a PASS, for the
+ * other end.
  */
 #ifndef KNOD_BLOB_NIC_HOST_H
 #define KNOD_BLOB_NIC_HOST_H
