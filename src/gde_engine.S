@@ -8,6 +8,7 @@
 #define BNXT_P5		GDE_CAT(knod_gde_engine_f, KNOD_PERSIST_FMT_BNXT_P5)
 #define BNXT_P7		GDE_CAT(knod_gde_engine_f, KNOD_PERSIST_FMT_BNXT_P7)
 #define MLX5_CQE_COMP	GDE_CAT(knod_gde_engine_f, KNOD_PERSIST_FMT_MLX5_CQE_COMP)
+#define HOST		GDE_CAT(knod_gde_engine_f, KNOD_PERSIST_FMT_HOST)
 
 	GDE_ENGINE MLX5_CX5, mlx5_cx5, 0
 	CFN_BODY_gde_init_mlx5_cx5
@@ -45,3 +46,11 @@
 	CFN_BODY_gde_host_tx_mlx5_cqe_comp
 	GDE_ENGINE_END MLX5_CQE_COMP
 
+	GDE_ENGINE HOST, host, 0
+	CFN_BODY_gde_init_host
+	CFN_BODY_gde_round_begin_host
+	CFN_BODY_gde_claimed_host
+	CFN_BODY_gde_round_end_host
+	CFN_BODY_gde_host_seal_host
+	CFN_BODY_gde_host_tx_host
+	GDE_ENGINE_END HOST
