@@ -11,15 +11,15 @@ ASM_CPP		?= clang -x assembler-with-cpp -E
 # One container per feature, because the core has to bring up a queue before
 # any feature module is loaded and so cannot read the BPF JIT's blob.
 FEATURES	:= core
-# The core's: what a queue comes up with, and the GDA engine's receive kernel,
+# The core's: what a queue comes up with, and the GDE engine's receive kernel,
 # which runs the NIC's rings with no feature's code in them.
-SRC_core	:= src/gda_rx.S src/gda_engine.S src/gda_engine_crypto.S \
-		   src/gda_engine_claim.S \
-		   src/gda_engine_pool.S
+SRC_core	:= src/gde_rx.S src/gde_engine.S src/gde_engine_crypto.S \
+		   src/gde_engine_claim.S \
+		   src/gde_engine_pool.S
 SRC_bpf-persistent := $(filter-out $(SRC_core),$(wildcard src/*.S))
 # The routines a program calls are every C function but the engines' own,
-# which src/gda_engine*.S put inside themselves.
-ENGINE_FNS	:= $(shell grep -oh 'CFN_BODY_[a-z_0-9]*' src/gda_engine*.S | \
+# which src/gde_engine*.S put inside themselves.
+ENGINE_FNS	:= $(shell grep -oh 'CFN_BODY_[a-z_0-9]*' src/gde_engine*.S | \
 		     sed 's/CFN_BODY_//' | sort -u | paste -sd, -)
 
 ABI_HDR		:= include/uapi/linux/knod_blob.h
@@ -31,7 +31,7 @@ JIT_VREG	:= $(shell sed -n 's/^\#define KNOD_BLOB_JIT_VREG[[:space:]]*//p' \
 		     include/uapi/linux/knod_blob.h)
 # The crypto kernel's function is called from its own entry, not a JIT
 # program, so the VGPRs from KNOD_BLOB_JIT_VREG up are its too, below the
-# GDA descriptor's KNOD_GDA_VGPR_COUNT it is dispatched with.
+# GDE descriptor's KNOD_GDE_VGPR_COUNT it is dispatched with.
 NUM_VGPR_crypto	:= 128
 CSRC		:= $(wildcard csrc/*.c)
 BUILD		:= build
@@ -60,7 +60,7 @@ CPU_12		:= gfx1200
 ATTR_10		:= --mattr=+wavefrontsize64
 ATTR_11		:= --mattr=+wavefrontsize64
 ATTR_12		:= --mattr=+wavefrontsize64
-# CU mode, as the kernel launches every GDA shader: a workgroup's waves share
+# CU mode, as the kernel launches every GDE shader: a workgroup's waves share
 # one CU's L0, so what one writes another reads without invalidating it.
 # A call's stack is reached through FLAT_SCRATCH, which the engine sets on
 # gfx10 and the hardware on gfx11, rather than a buffer descriptor.
@@ -137,7 +137,7 @@ $(BUILD)/%.$(1).s: csrc/%.c $(wildcard csrc/*.h) $(UAPI_HDRS) $(FLAGS_STAMP) \
 
 $(BUILD)/cfn.$(1).inc $(BUILD)/routines.$(1).S &: \
 		$(patsubst csrc/%.c,$(BUILD)/%.$(1).s,$(CSRC)) \
-		tools/cfn.py $(ABI_HDR) $(wildcard src/gda_engine*.S)
+		tools/cfn.py $(ABI_HDR) $(wildcard src/gde_engine*.S)
 	python3 tools/cfn.py $(BUILD)/cfn.$(1).inc $$(filter %.s,$$^) \
 		--routines $(BUILD)/routines.$(1).S --engine "$(ENGINE_FNS)"
 endef

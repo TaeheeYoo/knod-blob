@@ -1,13 +1,13 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * The GDA engine's mlx5 part (KNOD_PERSIST_FMT_MLX5_CX5): a plain cyclic RQ
+ * The GDE engine's mlx5 part (KNOD_PERSIST_FMT_MLX5_CX5): a plain cyclic RQ
  * and its CQ, and a send queue, each with a doorbell record in the ring
- * buffer; only the SQ rings at the NIC.  The hooks gda_engine.h calls.
+ * buffer; only the SQ rings at the NIC.  The hooks gde_engine.h calls.
  */
 #ifndef KNOD_BLOB_NIC_MLX5_H
 #define KNOD_BLOB_NIC_MLX5_H
 
-#include "gda.h"
+#include "gde.h"
 #include "mlx5.h"
 
 /* Which KNOD_PERSIST_FMT_MLX5_* the engine is built for. */
@@ -62,7 +62,7 @@ static inline uint32_t wqe_counter(uint32_t tail)
 #define MLX5_OPT_RQ_BUFS	0xff
 #define MLX5_OPT_TX_MPW		(1u << 8)
 
-static INLINE void nic_load(struct gda *g, entry_t e)
+static INLINE void nic_load(struct gde *g, entry_t e)
 {
 	SET(g, MLX5_OPTS, get32(&e->rq_bufs_log) |
 	    (get32(&e->tx_mpw) ? MLX5_OPT_TX_MPW : 0));
@@ -71,12 +71,12 @@ static INLINE void nic_load(struct gda *g, entry_t e)
 }
 
 /* RX pages an RQ entry takes, log2. */
-static inline uint32_t nic_rq_bufs_log(struct gda *g)
+static inline uint32_t nic_rq_bufs_log(struct gde *g)
 {
 	return GL(g, MLX5_OPTS) & MLX5_OPT_RQ_BUFS;
 }
 
-static inline int mlx5_tx_mpw(struct gda *g)
+static inline int mlx5_tx_mpw(struct gde *g)
 {
 	return GL(g, MLX5_OPTS) & MLX5_OPT_TX_MPW;
 }
@@ -84,7 +84,7 @@ static inline int mlx5_tx_mpw(struct gda *g)
 /* RQ entries the NIC has out of @size: a striding RQ is a linked list, which
  * keeps one back.
  */
-static inline uint32_t rq_posted(struct gda *g, uint32_t size)
+static inline uint32_t rq_posted(struct gde *g, uint32_t size)
 {
 	return nic_rq_bufs_log(g) ? size - 1 : size;
 }
@@ -93,7 +93,7 @@ static inline uint32_t rq_posted(struct gda *g, uint32_t size)
  * entry i is pages i << RQ_BUFS_LOG on, a stride a page, after the next
  * entry's index.
  */
-static INLINE void nic_rx_post(struct gda *g)
+static INLINE void nic_rx_post(struct gde *g)
 {
 	entry_t e = g->entry;
 	uint32_t bufs = nic_rq_bufs_log(g), size = GL(g, RQ_SIZE) >> bufs;
@@ -105,7 +105,7 @@ static INLINE void nic_rx_post(struct gda *g)
 	if (bufs)
 		frag = bswap32(1u << (bufs + GL(g, PAGE_SHIFT)));
 	for (i = lane_id(); i < size; i += 64) {
-		uint64_t a = gda_page_dma(g, i << bufs) + gda_page_off(g, i);
+		uint64_t a = gde_page_dma(g, i << bufs) + gde_page_off(g, i);
 
 		wqe = g->ring + KNOD_PERSIST_RING_RQ_OFF + (i << stride_log);
 		if (bufs) {
@@ -168,7 +168,7 @@ struct nic_rx {
  * the session before it covers it; that session is read again from memory,
  * as ds_bpermute stays within a half of a wave64.
  */
-static INLINE int nic_rx_poll(struct gda *g, uint32_t pos, struct nic_rx *rx)
+static INLINE int nic_rx_poll(struct gde *g, uint32_t pos, struct nic_rx *rx)
 {
 	GLOBAL uint8_t *cq = g->ring + KNOD_PERSIST_RING_CQ_OFF;
 	uint32_t log = GL(g, CQ_LOG), d, tail = 0;
@@ -205,7 +205,7 @@ static INLINE int nic_rx_poll(struct gda *g, uint32_t pos, struct nic_rx *rx)
 /* A round never ends inside a session: the next must start on a whole
  * entry.  Also notes the wave's last full CQE, the sessions' title.
  */
-static INLINE uint32_t nic_rx_polled(struct gda *g, uint32_t run,
+static INLINE uint32_t nic_rx_polled(struct gde *g, uint32_t run,
 				     struct nic_rx *rx)
 {
 	uint32_t tail, d, t = 0;
@@ -235,7 +235,7 @@ static INLINE uint32_t nic_rx_polled(struct gda *g, uint32_t run,
  * a striding RQ, page @pos is stride @pos of the entry it is in: a packet
  * takes one stride, its count past the byte count's 16 bits.
  */
-static INLINE uint64_t nic_rx_read(struct gda *g, struct nic_rx *rx,
+static INLINE uint64_t nic_rx_read(struct gde *g, struct nic_rx *rx,
 				   uint32_t pos, uint32_t *len, uint32_t *page,
 				   uint32_t *kind)
 {
@@ -259,7 +259,7 @@ static INLINE uint64_t nic_rx_read(struct gda *g, struct nic_rx *rx,
 }
 
 /* The title before wave @w. */
-static INLINE uint32_t mlx5_title(struct gda *g, uint32_t w)
+static INLINE uint32_t mlx5_title(struct gde *g, uint32_t w)
 {
 	uint32_t t = GL(g, TITLE), n = GL(g, N), i;
 
@@ -270,7 +270,7 @@ static INLINE uint32_t mlx5_title(struct gda *g, uint32_t w)
 }
 
 /* Called with the whole wave.  A mini CQE has its title's checksums. */
-static INLINE uint32_t nic_rx_csum(struct gda *g, uint32_t pos)
+static INLINE uint32_t nic_rx_csum(struct gde *g, uint32_t pos)
 {
 	GLOBAL uint8_t *cq = g->ring + KNOD_PERSIST_RING_CQ_OFF;
 	uint32_t log = GL(g, CQ_LOG);
@@ -293,7 +293,7 @@ static INLINE uint32_t nic_rx_csum(struct gda *g, uint32_t pos)
 /* Stamp the round's entries with this pass's count: one the NIC skips for
  * 256 passes would otherwise look current again.
  */
-static INLINE void nic_rx_retire(struct gda *g, uint32_t pos)
+static INLINE void nic_rx_retire(struct gde *g, uint32_t pos)
 {
 	uint32_t log = GL(g, CQ_LOG);
 
@@ -305,11 +305,11 @@ static INLINE void nic_rx_retire(struct gda *g, uint32_t pos)
 		      KNOD_MLX5_CQE_INVALID << (CQE_OP_OWN_SHIFT +
 						KNOD_MLX5_CQE_OPCODE_SHIFT) |
 		      ((pos >> log) & 0xff) << CQE_VALIDITY_SHIFT);
-	SET(g, TITLE, mlx5_title(g, KNOD_PERSIST_GDA_WAVES_MAX));
+	SET(g, TITLE, mlx5_title(g, KNOD_PERSIST_GDE_WAVES_MAX));
 }
 
 /* Wave 0's: the CQ entries back up to @ci and the RQ ones up to @bound. */
-static INLINE void nic_rx_release(struct gda *g, uint32_t ci, uint32_t bound)
+static INLINE void nic_rx_release(struct gde *g, uint32_t ci, uint32_t bound)
 {
 	if (lane_id())
 		return;
@@ -326,7 +326,7 @@ static INLINE void nic_rx_release(struct gda *g, uint32_t ci, uint32_t bound)
 }
 
 /* WQEBBs of the WQE at @counter, from its ds. */
-static INLINE uint32_t wqe_bbs(struct gda *g, uint32_t counter)
+static INLINE uint32_t wqe_bbs(struct gde *g, uint32_t counter)
 {
 	GLOBAL struct knod_mlx5_wqe_ctrl_seg *ctrl =
 		(GLOBAL struct knod_mlx5_wqe_ctrl_seg *)GL64(g, SQ) +
@@ -340,7 +340,7 @@ static INLINE uint32_t wqe_bbs(struct gda *g, uint32_t counter)
  * per round that sent, on its last WQE, so the run of new ones ends on a
  * round boundary.  @pc is the producer.
  */
-static INLINE void nic_tx_reap(struct gda *g, uint32_t pc)
+static INLINE void nic_tx_reap(struct gde *g, uint32_t pc)
 {
 	uint32_t ci = GL(g, TX_CI), log = GL(g, TX_CQ_LOG);
 	uint32_t pos = ci + lane_id(), tail, n, last, cc;
@@ -379,12 +379,12 @@ static INLINE void nic_tx_reap(struct gda *g, uint32_t pc)
 }
 
 /* One send WQE: the packet's place in the RX buffer, nothing inlined. */
-static INLINE void nic_tx_post(struct gda *g, uint32_t counter, uint32_t page,
+static INLINE void nic_tx_post(struct gde *g, uint32_t counter, uint32_t page,
 			       uint32_t off, uint32_t len, int signal)
 {
 	GLOBAL uint8_t *wqe = (GLOBAL uint8_t *)GL64(g, SQ) +
 		((counter & GL(g, SQ_MASK)) << KNOD_MLX5_WQEBB_SHIFT);
-	uint64_t addr = gda_page_dma(g, page) + off;
+	uint64_t addr = gde_page_dma(g, page) + off;
 	union {
 		struct knod_mlx5_send_wqe w;
 		v4u v[3];
@@ -410,7 +410,7 @@ static INLINE void nic_tx_post(struct gda *g, uint32_t counter, uint32_t page,
  * doorbell: the last WQE's first eight bytes, which are all a function of its
  * counter.
  */
-static INLINE void nic_tx_ring(struct gda *g, uint32_t pc)
+static INLINE void nic_tx_ring(struct gde *g, uint32_t pc)
 {
 	if (!lane_id())
 		put32(g->ring + KNOD_PERSIST_RING_SQ_DB, bswap32(pc & 0xffff));
@@ -434,7 +434,7 @@ static inline uint32_t mpw_bbs(uint32_t pkts)
 }
 
 /* NOPs before WQE @qc of a round of @n from @pc. */
-static INLINE uint32_t mpw_pad(struct gda *g, uint32_t pc, uint32_t n,
+static INLINE uint32_t mpw_pad(struct gde *g, uint32_t pc, uint32_t n,
 			       uint32_t *qc)
 {
 	uint32_t end = GL(g, SQ_MASK) + 1 - (pc & GL(g, SQ_MASK));
@@ -447,7 +447,7 @@ static INLINE uint32_t mpw_pad(struct gda *g, uint32_t pc, uint32_t n,
 	return MPW_BBS * q + size > end ? end - MPW_BBS * q : 0;
 }
 
-static INLINE uint32_t mpw_wqe(struct gda *g, uint32_t pc, uint32_t n,
+static INLINE uint32_t mpw_wqe(struct gde *g, uint32_t pc, uint32_t n,
 			       uint32_t q, uint32_t *pkts)
 {
 	uint32_t qc, pad = mpw_pad(g, pc, n, &qc);
@@ -457,7 +457,7 @@ static INLINE uint32_t mpw_wqe(struct gda *g, uint32_t pc, uint32_t n,
 }
 
 /* Packets that fit in @left WQEBBs, NOP room kept. */
-static INLINE uint32_t mpw_tx_fits(struct gda *g, uint32_t left)
+static INLINE uint32_t mpw_tx_fits(struct gde *g, uint32_t left)
 {
 	uint32_t l = left > MPW_BBS - 1 ? left - (MPW_BBS - 1) : 0;
 	uint32_t r = l % MPW_BBS;
@@ -465,7 +465,7 @@ static INLINE uint32_t mpw_tx_fits(struct gda *g, uint32_t left)
 	return l / MPW_BBS * MPW_PKTS + (r ? 4 * r - 2 : 0);
 }
 
-static INLINE uint32_t mpw_tx_used(struct gda *g, uint32_t pc, uint32_t n)
+static INLINE uint32_t mpw_tx_used(struct gde *g, uint32_t pc, uint32_t n)
 {
 	uint32_t pkts, last;
 
@@ -476,12 +476,12 @@ static INLINE uint32_t mpw_tx_used(struct gda *g, uint32_t pc, uint32_t n)
 }
 
 /* Packet @r of @n; the WQE's first also writes its ctrl/eth and rqpos. */
-static INLINE void mpw_tx_round(struct gda *g, uint32_t pc, uint32_t n,
+static INLINE void mpw_tx_round(struct gde *g, uint32_t pc, uint32_t n,
 				uint32_t r, uint32_t page, uint32_t off,
 				uint32_t len, uint32_t pos)
 {
 	uint32_t q = r / MPW_PKTS, s = r % MPW_PKTS, pkts, counter;
-	uint64_t addr = gda_page_dma(g, page) + off;
+	uint64_t addr = gde_page_dma(g, page) + off;
 	GLOBAL uint8_t *wqe;
 
 	counter = mpw_wqe(g, pc, n, q, &pkts);
@@ -505,7 +505,7 @@ static INLINE void mpw_tx_round(struct gda *g, uint32_t pc, uint32_t n,
 }
 
 /* Wave 0: the NOPs and the doorbell; returns the new producer. */
-static INLINE uint32_t mpw_tx_close(struct gda *g, uint32_t pc, uint32_t n)
+static INLINE uint32_t mpw_tx_close(struct gde *g, uint32_t pc, uint32_t n)
 {
 	uint32_t qc, pad = mpw_pad(g, pc, n, &qc), pkts, last, at;
 
@@ -530,17 +530,17 @@ static INLINE uint32_t mpw_tx_close(struct gda *g, uint32_t pc, uint32_t n)
 			      KNOD_MLX5_OPCODE_ENHANCED_MPSW));
 	return pc;
 }
-static INLINE uint32_t one_tx_fits(struct gda *g, uint32_t left)
+static INLINE uint32_t one_tx_fits(struct gde *g, uint32_t left)
 {
 	return left;
 }
 
-static INLINE uint32_t one_tx_used(struct gda *g, uint32_t pc, uint32_t n)
+static INLINE uint32_t one_tx_used(struct gde *g, uint32_t pc, uint32_t n)
 {
 	return n;
 }
 
-static INLINE void one_tx_round(struct gda *g, uint32_t pc, uint32_t n,
+static INLINE void one_tx_round(struct gde *g, uint32_t pc, uint32_t n,
 				uint32_t r, uint32_t page, uint32_t off,
 				uint32_t len, uint32_t pos)
 {
@@ -549,7 +549,7 @@ static INLINE void one_tx_round(struct gda *g, uint32_t pc, uint32_t n,
 	      4 * ((pc + r) & GL(g, SQ_MASK)), pos);
 }
 
-static INLINE uint32_t one_tx_close(struct gda *g, uint32_t pc, uint32_t n)
+static INLINE uint32_t one_tx_close(struct gde *g, uint32_t pc, uint32_t n)
 {
 	pc += n;
 	nic_tx_ring(g, pc);
@@ -557,17 +557,17 @@ static INLINE uint32_t one_tx_close(struct gda *g, uint32_t pc, uint32_t n)
 }
 
 /* XDP_TX in multi-packet WQEs, or a WQE a packet. */
-static INLINE uint32_t nic_tx_fits(struct gda *g, uint32_t left)
+static INLINE uint32_t nic_tx_fits(struct gde *g, uint32_t left)
 {
 	return mlx5_tx_mpw(g) ? mpw_tx_fits(g, left) : one_tx_fits(g, left);
 }
 
-static INLINE uint32_t nic_tx_used(struct gda *g, uint32_t pc, uint32_t n)
+static INLINE uint32_t nic_tx_used(struct gde *g, uint32_t pc, uint32_t n)
 {
 	return mlx5_tx_mpw(g) ? mpw_tx_used(g, pc, n) : one_tx_used(g, pc, n);
 }
 
-static INLINE void nic_tx_round(struct gda *g, uint32_t pc, uint32_t n,
+static INLINE void nic_tx_round(struct gde *g, uint32_t pc, uint32_t n,
 				uint32_t r, uint32_t page, uint32_t off,
 				uint32_t len, uint32_t pos)
 {
@@ -577,7 +577,7 @@ static INLINE void nic_tx_round(struct gda *g, uint32_t pc, uint32_t n,
 		one_tx_round(g, pc, n, r, page, off, len, pos);
 }
 
-static INLINE uint32_t nic_tx_close(struct gda *g, uint32_t pc, uint32_t n)
+static INLINE uint32_t nic_tx_close(struct gde *g, uint32_t pc, uint32_t n)
 {
 	return mlx5_tx_mpw(g) ? mpw_tx_close(g, pc, n) : one_tx_close(g, pc, n);
 }

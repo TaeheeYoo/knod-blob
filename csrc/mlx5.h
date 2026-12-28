@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * What of the mlx5 hardware formats the GDA shader reads and writes: the
+ * What of the mlx5 hardware formats the GDE shader reads and writes: the
  * completion it polls and the send WQE it posts.  The parts of
  * include/linux/mlx5/{device,qp}.h the shader touches; the hardware fixes
  * them, not the kernel.

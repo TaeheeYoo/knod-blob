@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * What of the bnxt (P5, P7) hardware formats the GDA shader reads and writes: the
+ * What of the bnxt (P5, P7) hardware formats the GDE shader reads and writes: the
  * RX and TX completions it polls and the RX and TX descriptors it posts.
  * The parts of drivers/net/ethernet/broadcom/bnxt/bnxt.h the shader touches;
  * the hardware fixes them, not the kernel.

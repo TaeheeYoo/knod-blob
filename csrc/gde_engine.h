@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * The GDA engine: a queue's rings, run on the GPU.
+ * The GDE engine: a queue's rings, run on the GPU.
  *
- * One workgroup per queue, and up to KNOD_PERSIST_GDA_WAVES_MAX of its waves
+ * One workgroup per queue, and up to KNOD_PERSIST_GDE_WAVES_MAX of its waves
  * take packets, 64 completions each a round: wave w the ones at ci + 64w.
  * Wave 0 alone keeps the rings - the RQ and CQ producers and consumers, the
  * SQ, the TX completions, the control block - and the waves meet in a few
@@ -13,12 +13,12 @@
  * an entry whose packet went out on the SQ is held until the NIC says it was
  * sent, and the RQ producer stops at the oldest such entry.
  *
- * What a NIC's rings look like is its nic_*.h's: a gda_<format>.c includes
- * one, names the functions with GDA_FN() and includes this, and the result is
- * that format's engine; with GDA_IPSEC defined, its crypto pool instead.
- * src/gda_engine.S calls gda_init() once, then every round
- * gda_round_begin(), the program, a feature's claim and gda_claimed() when
- * there is one, gda_round_end(), gda_host_seal() and gda_host_tx().  What
+ * What a NIC's rings look like is its nic_*.h's: a gde_<format>.c includes
+ * one, names the functions with GDE_FN() and includes this, and the result is
+ * that format's engine; with GDE_IPSEC defined, its crypto pool instead.
+ * src/gde_engine.S calls gde_init() once, then every round
+ * gde_round_begin(), the program, a feature's claim and gde_claimed() when
+ * there is one, gde_round_end(), gde_host_seal() and gde_host_tx().  What
  * lasts from one call to the next is in three VGPRs it keeps across the
  * program: the lanes of one hold the ring state, one value each (GL_*), and
  * the other two the packet count.  Each function takes them and hands them
@@ -45,12 +45,12 @@
  *   nic_tx_post()	one host frame's send descriptor
  *   nic_tx_ring()	wave 0: the SQ's doorbell
  */
-#ifndef GDA_FN
-# error "a gda_<format>.c names the functions"
+#ifndef GDE_FN
+# error "a gde_<format>.c names the functions"
 #endif
 
 /* What outlives the shader, and what the host reads, to the queue's entry. */
-static INLINE void gda_save(struct gda *g)
+static INLINE void gde_save(struct gde *g)
 {
 	entry_t e = g->entry;
 
@@ -72,17 +72,17 @@ static INLINE void gda_save(struct gda *g)
 /* Wave 0 leaving: the others are told at the barrier they wait at, then where
  * the rings got to goes to the entry for the next shader.
  */
-static INLINE __attribute__((noreturn)) void gda_stop(struct gda *g)
+static INLINE __attribute__((noreturn)) void gde_stop(struct gde *g)
 {
 	if (!lane_id())
 		g->meet->cmd = 1;
 	barrier();
-	gda_save(g);
+	gde_save(g);
 	stores_out();
 	__builtin_amdgcn_endpgm();
 }
 
-static INLINE void gda_regress_dbg(struct gda *g, uint32_t bound, uint32_t prev,
+static INLINE void gde_regress_dbg(struct gde *g, uint32_t bound, uint32_t prev,
 			    uint32_t pass_cc, uint32_t cand)
 {
 	GLOBAL uint32_t *d = g->entry->regress_dbg;
@@ -104,7 +104,7 @@ static INLINE void gda_regress_dbg(struct gda *g, uint32_t bound, uint32_t prev,
  * whose packet is still waiting to be sent.  What passed to the host was
  * copied out in its round.
  */
-static INLINE void gda_rq_release(struct gda *g)
+static INLINE void gde_rq_release(struct gde *g)
 {
 	uint32_t ci = GL(g, CI), pc = GL(g, SQ_PC), cc = GL(g, SQ_CC);
 	uint32_t bound = ci, prev;
@@ -117,7 +117,7 @@ static INLINE void gda_rq_release(struct gda *g)
 	prev = GL(g, LAST_BOUND);
 	SET(g, LAST_BOUND, bound);
 	if ((int32_t)(bound - prev) < 0)
-		gda_regress_dbg(g, bound, prev, 0, 0);
+		gde_regress_dbg(g, bound, prev, 0, 0);
 
 	nic_rx_release(g, ci, bound);
 }
@@ -125,13 +125,13 @@ static INLINE void gda_rq_release(struct gda *g)
 /* Wave 0: park while the host changes maps, or leave if it wants the shader
  * gone.  The other waves wait at the next barrier either way.
  */
-static INLINE void gda_park_or_stop(struct gda *g)
+static INLINE void gde_park_or_stop(struct gde *g)
 {
 	GLOBAL struct knod_persistent_control *ctl = g->ctl;
 	uint32_t pause;
 
 	if (get32(&ctl->version) != KNOD_PERSIST_VERSION || get32(&ctl->stop))
-		gda_stop(g);
+		gde_stop(g);
 	pause = get32(&ctl->pause);
 	if (!pause)
 		return;
@@ -139,7 +139,7 @@ static INLINE void gda_park_or_stop(struct gda *g)
 	/* Where the rings got to, then that this queue is parked: the host may
 	 * read anything once it sees the ack.
 	 */
-	gda_save(g);
+	gde_save(g);
 	stores_out();
 	if (!lane_id())
 		put32(&g->entry->pause_ack, pause);
@@ -148,14 +148,14 @@ static INLINE void gda_park_or_stop(struct gda *g)
 		__builtin_amdgcn_s_sleep(8);
 		if (get32(&ctl->version) != KNOD_PERSIST_VERSION ||
 		    get32(&ctl->stop))
-			gda_stop(g);
+			gde_stop(g);
 	} while (get32(&ctl->pause));
 }
 
 /* Post every RQ entry: a round only ever gives an entry back as it was.  Then
  * this build of the rings is posted.
  */
-static INLINE void gda_post_rq(struct gda *g)
+static INLINE void gde_post_rq(struct gde *g)
 {
 	entry_t e = g->entry;
 
@@ -167,15 +167,15 @@ static INLINE void gda_post_rq(struct gda *g)
 	stores_out();
 }
 
-typedef GLOBAL struct knod_persistent_gda_jobs *jobs_t;
+typedef GLOBAL struct knod_persistent_gde_jobs *jobs_t;
 
 /* KNOD_IPSEC_PROF: the ticks since *@t0 into a queue's round counter @i,
  * and *@t0 on to now.
  */
-static INLINE void gda_jobs_prof(jobs_t jt, int i, uint32_t *t0)
+static INLINE void gde_jobs_prof(jobs_t jt, int i, uint32_t *t0)
 {
 #ifdef KNOD_IPSEC_PROF
-	uint32_t now = gda_cyc();
+	uint32_t now = gde_cyc();
 
 	if (!lane_id())
 		add((gptr)&jt->prof[i], now - *t0);
@@ -187,9 +187,9 @@ static INLINE void gda_jobs_prof(jobs_t jt, int i, uint32_t *t0)
 #endif
 }
 
-#ifdef GDA_IPSEC
+#ifdef GDE_IPSEC
 #define AES_TAB		LDS
-#define AES_TAB_STRIDE	KNOD_PERSIST_GDA_IPSEC_TTAB_COPIES
+#define AES_TAB_STRIDE	KNOD_PERSIST_GDE_IPSEC_TTAB_COPIES
 #define AES_RK		CONSTANT
 #define AES_INLINE	static INLINE
 #include "aes_gcm.h"
@@ -204,27 +204,27 @@ static INLINE void gda_jobs_prof(jobs_t jt, int i, uint32_t *t0)
 #define ESP_ICV		16
 
 /* The AES T-tables' copies in LDS, past where the waves meet. */
-static INLINE LDS uint32_t *gda_ipsec_ttab(struct gda *g)
+static INLINE LDS uint32_t *gde_ipsec_ttab(struct gde *g)
 {
 	return (LDS uint32_t *)(uintptr_t)
-		(uniform32(GL(g, LDS)) + KNOD_PERSIST_GDA_LDS_BYTES);
+		(uniform32(GL(g, LDS)) + KNOD_PERSIST_GDE_LDS_BYTES);
 }
 
 /* The lane's copy of them. */
-static INLINE LDS const uint32_t *gda_aes_tab(struct gda *g)
+static INLINE LDS const uint32_t *gde_aes_tab(struct gde *g)
 {
-	return gda_ipsec_ttab(g) +
-	       (lane_id() & (KNOD_PERSIST_GDA_IPSEC_TTAB_COPIES - 1));
+	return gde_ipsec_ttab(g) +
+	       (lane_id() & (KNOD_PERSIST_GDE_IPSEC_TTAB_COPIES - 1));
 }
 
 /* The SA table, and with @ttab every wave's share of the tables' copies into
  * LDS, once for the shader: the crypto pool's, which alone encrypts.
  */
-static INLINE void gda_ipsec_load(struct gda *g, ctl_t ctl, int ttab)
+static INLINE void gde_ipsec_load(struct gde *g, ctl_t ctl, int ttab)
 {
 	GLOBAL const uint32_t *src =
 		(GLOBAL const uint32_t *)get64(&ctl->ipsec_ttab);
-	LDS uint32_t *t = gda_ipsec_ttab(g);
+	LDS uint32_t *t = gde_ipsec_ttab(g);
 	uint32_t i;
 
 	SET64(g, IPSEC_SA, get64(&ctl->ipsec_sa));
@@ -232,15 +232,15 @@ static INLINE void gda_ipsec_load(struct gda *g, ctl_t ctl, int ttab)
 	if (!ttab)
 		return;
 	for (i = 64 * g->wave + lane_id();
-	     i < KNOD_PERSIST_GDA_IPSEC_TTAB_LDS_BYTES / 4;
+	     i < KNOD_PERSIST_GDE_IPSEC_TTAB_LDS_BYTES / 4;
 	     i += 64 * GL(g, WAVES))
-		t[i] = src[i / KNOD_PERSIST_GDA_IPSEC_TTAB_COPIES];
+		t[i] = src[i / KNOD_PERSIST_GDE_IPSEC_TTAB_COPIES];
 }
 
 /* Four bytes of a packet at any offset, as a little-endian word: gfx10 drops
  * an unaligned dword address's low bits, so two aligned ones and a shift.
  */
-static INLINE uint32_t gda_ld32u(GLOBAL const uint8_t *p)
+static INLINE uint32_t gde_ld32u(GLOBAL const uint8_t *p)
 {
 	uintptr_t a = (uintptr_t)p;
 	GLOBAL const uint32_t *w = (GLOBAL const uint32_t *)(a & ~(uintptr_t)3);
@@ -249,15 +249,15 @@ static INLINE uint32_t gda_ld32u(GLOBAL const uint8_t *p)
 	return a & 3 ? __builtin_amdgcn_alignbyte(hi, lo, a & 3) : lo;
 }
 
-static INLINE uint32_t gda_be16(GLOBAL const uint8_t *p)
+static INLINE uint32_t gde_be16(GLOBAL const uint8_t *p)
 {
-	uint32_t w = gda_ld32u(p);
+	uint32_t w = gde_ld32u(p);
 
 	return (w & 0xff) << 8 | (w >> 8 & 0xff);
 }
 
 /* @x * @h into @z unreduced, @h a power of H from the SA's table. */
-static INLINE void gda_ghash_add(uint32_t z[8], const uint32_t x[4],
+static INLINE void gde_ghash_add(uint32_t z[8], const uint32_t x[4],
 				 GLOBAL const uint8_t *hpow, uint32_t power)
 {
 	v4u v = *(GLOBAL const v4u *)(hpow + 16 * (power - 1));
@@ -270,17 +270,17 @@ static INLINE void gda_ghash_add(uint32_t z[8], const uint32_t x[4],
 #include "chacha_lds.h"
 
 /* The wave's copy of the frame it is on. */
-static INLINE LDS uint32_t *gda_ipsec_frame(struct gda *g)
+static INLINE LDS uint32_t *gde_ipsec_frame(struct gde *g)
 {
 	return (LDS uint32_t *)(uintptr_t)
-		(uniform32(GL(g, LDS)) + KNOD_PERSIST_GDA_LDS_BYTES +
-		 KNOD_PERSIST_GDA_IPSEC_TTAB_LDS_BYTES +
-		 KNOD_PERSIST_GDA_IPSEC_FRAME_BYTES * g->wave);
+		(uniform32(GL(g, LDS)) + KNOD_PERSIST_GDE_LDS_BYTES +
+		 KNOD_PERSIST_GDE_IPSEC_TTAB_LDS_BYTES +
+		 KNOD_PERSIST_GDE_IPSEC_FRAME_BYTES * g->wave);
 }
 
-static INLINE uint32_t gda_lds_be16(LDS const uint32_t *fr, uint32_t b)
+static INLINE uint32_t gde_lds_be16(LDS const uint32_t *fr, uint32_t b)
 {
-	return bswap32(gda_lds32u(fr, b)) >> 16;
+	return bswap32(gde_lds32u(fr, b)) >> 16;
 }
 
 /*
@@ -290,7 +290,7 @@ static INLINE uint32_t gda_lds_be16(LDS const uint32_t *fr, uint32_t b)
  */
 
 /* The SA of an ESP packet's SPI, or -1. */
-static INLINE int gda_ipsec_sa(struct gda *g, uint32_t spi)
+static INLINE int gde_ipsec_sa(struct gde *g, uint32_t spi)
 {
 	GLOBAL const struct knod_persistent_ipsec_sa *t =
 		(GLOBAL const struct knod_persistent_ipsec_sa *)GL64(g, IPSEC_SA);
@@ -313,7 +313,7 @@ static INLINE int gda_ipsec_sa(struct gda *g, uint32_t spi)
  * bytes and the word past them, two kilobytes' loads out before each wait:
  * four would want more registers than the call has.
  */
-static INLINE void gda_ipsec_fetch(LDS uint32_t *fr, GLOBAL const uint8_t *src,
+static INLINE void gde_ipsec_fetch(LDS uint32_t *fr, GLOBAL const uint8_t *src,
 				   uint32_t sh, uint32_t end, uint32_t lane)
 {
 	GLOBAL const uint32_t *w = (GLOBAL const uint32_t *)(src - 4);
@@ -350,14 +350,14 @@ static INLINE void gda_ipsec_fetch(LDS uint32_t *fr, GLOBAL const uint8_t *src,
  * too: what decrypting with it takes, from the table and its keys' BO.  SAs
  * come and go between rounds, the queues parked, so a round may keep it.
  */
-struct gda_sa_cache {
+struct gde_sa_cache {
 	uint32_t spi, slot, rounds, salt;	/* slot ~0 for none */
 	uint64_t rk, hpow;
 	uint32_t key[8];			/* ChaCha20's */
 };
 
 /* Every lane's sum of words added up and folded to sixteen bits. */
-static INLINE uint32_t gda_wave_fold(uint64_t sum)
+static INLINE uint32_t gde_wave_fold(uint64_t sum)
 {
 	uint64_t all = 0;
 	uint32_t i;
@@ -373,9 +373,9 @@ static INLINE uint32_t gda_wave_fold(uint64_t sum)
 }
 
 /* Whether every lane's sum of words, folded, is a good checksum. */
-static INLINE uint32_t gda_wave_csum_ok(uint64_t sum)
+static INLINE uint32_t gde_wave_csum_ok(uint64_t sum)
 {
-	return gda_wave_fold(sum) == 0xffff;
+	return gde_wave_fold(sum) == 0xffff;
 }
 
 /*
@@ -387,30 +387,30 @@ static INLINE uint32_t gda_wave_csum_ok(uint64_t sum)
  * past what is there, another protocol - is not found good, for the stack
  * to check.
  */
-static INLINE uint32_t gda_ipsec_inner_csum(LDS const uint32_t *fr,
+static INLINE uint32_t gde_ipsec_inner_csum(LDS const uint32_t *fr,
 					    uint32_t pt, uint32_t clen)
 {
 	uint32_t lane = lane_id(), vihl, ihl, tot, proto, l4, n, i, b, w;
 	uint64_t sum = 0;
 
-	if (clen < 2 || (gda_lds32u(fr, pt + clen - 2) >> 8 & 0xff) != 4)
+	if (clen < 2 || (gde_lds32u(fr, pt + clen - 2) >> 8 & 0xff) != 4)
 		return 0;		/* next header: not IPv4 in IPv4 */
-	vihl = gda_lds32u(fr, pt) & 0xff;
+	vihl = gde_lds32u(fr, pt) & 0xff;
 	ihl = 4 * (vihl & 15);
-	tot = gda_lds_be16(fr, pt + 2);
-	proto = gda_lds32u(fr, pt + 8) >> 8 & 0xff;
+	tot = gde_lds_be16(fr, pt + 2);
+	proto = gde_lds32u(fr, pt + 8) >> 8 & 0xff;
 	if ((vihl >> 4) != 4 || ihl < 20 || tot < ihl + 8 || tot > clen ||
-	    (gda_lds_be16(fr, pt + 6) & 0x3fff) ||
+	    (gde_lds_be16(fr, pt + 6) & 0x3fff) ||
 	    (proto != 6 && proto != 17))
 		return 0;
 	l4 = tot - ihl;
 	/* A UDP packet with no checksum has none to check. */
-	if (proto == 17 && !(gda_lds32u(fr, pt + ihl + 4) >> 16))
+	if (proto == 17 && !(gde_lds32u(fr, pt + ihl + 4) >> 16))
 		return 1;
 	n = (l4 + 3) / 4;
 	for (i = lane; i < n; i += 64) {
 		b = 4 * i;
-		w = gda_lds32u(fr, pt + ihl + b);
+		w = gde_lds32u(fr, pt + ihl + b);
 		if (b + 4 > l4)
 			w &= (1u << (8 * (l4 - b))) - 1;
 		sum += w;
@@ -419,17 +419,17 @@ static INLINE uint32_t gda_ipsec_inner_csum(LDS const uint32_t *fr,
 	 * zero byte, the protocol and the segment's length.
 	 */
 	if (!lane)
-		sum += (uint64_t)gda_lds32u(fr, pt + 12) +
-		       gda_lds32u(fr, pt + 16) +
+		sum += (uint64_t)gde_lds32u(fr, pt + 12) +
+		       gde_lds32u(fr, pt + 16) +
 		       (proto << 8 | (l4 & 0xff) << 24 | (l4 >> 8) << 16);
-	return gda_wave_csum_ok(sum);
+	return gde_wave_csum_ok(sum);
 }
 
 /*
  * The counter blocks over the @clen bytes of payload in @fr at word @pw,
  * block j with counter j + 1: a lane two blocks at a time, 64 apart.
  */
-static INLINE void gda_gcm_ctr(LDS uint32_t *fr, uint32_t pw,
+static INLINE void gde_gcm_ctr(LDS uint32_t *fr, uint32_t pw,
 			       LDS const uint32_t *t,
 			       const CONSTANT uint32_t *rk, uint32_t rounds,
 			       uint32_t salt, uint32_t iv_lo, uint32_t iv_hi,
@@ -456,24 +456,24 @@ static INLINE void gda_gcm_ctr(LDS uint32_t *fr, uint32_t pw,
 }
 
 /*
- * AES-GCM opening the payload in @fr at word @pw, as gda_gcm_seal() seals
+ * AES-GCM opening the payload in @fr at word @pw, as gde_gcm_seal() seals
  * it: GHASH over the ciphertext, a lane every 64th block, the AAD - SPI and
  * sequence - and the lengths, the lanes' sums added up and the tag checked
  * against the one past the payload; then the counter blocks over it, a lane
  * a block.  Whether the tag failed.
  */
-static INLINE uint32_t gda_gcm_open(struct gda *g, LDS uint32_t *fr,
+static INLINE uint32_t gde_gcm_open(struct gde *g, LDS uint32_t *fr,
 				    uint32_t pw, uint32_t iv,
 				    const CONSTANT uint32_t *rk, uint32_t rounds,
 				    uint32_t salt, GLOBAL const uint8_t *hpow,
 				    uint32_t spi, uint32_t seq, uint32_t clen,
 				    GLOBAL uint32_t *dbg)
 {
-	LDS const uint32_t *t = gda_aes_tab(g);
-	uint32_t t0 = gda_cyc();
+	LDS const uint32_t *t = gde_aes_tab(g);
+	uint32_t t0 = gde_cyc();
 	uint32_t n = (clen + 15) / 16, m = n + 2, lane = lane_id();
-	uint32_t iv_lo = uniform32(gda_lds32u(fr, iv));
-	uint32_t iv_hi = uniform32(gda_lds32u(fr, iv + 4));
+	uint32_t iv_lo = uniform32(gde_lds32u(fr, iv));
+	uint32_t iv_hi = uniform32(gde_lds32u(fr, iv + 4));
 	uint32_t z[8] = { 0 }, acc[4], x[4], k[4], j, b, i, w, fail = 0;
 
 	GCM_HERE(lane);
@@ -486,7 +486,7 @@ static INLINE uint32_t gda_gcm_open(struct gda *g, LDS uint32_t *fr,
 			x[i] = aes_bswap32(b >= clen ? 0 : b + 4 <= clen ? w :
 					   w & ((1u << (8 * (clen - b))) - 1));
 		}
-		gda_ghash_add(z, x, hpow, m - j);
+		gde_ghash_add(z, x, hpow, m - j);
 	}
 	/* The AAD, SPI and sequence, at the furthest power; the lengths in
 	 * bits at the nearest.
@@ -496,18 +496,18 @@ static INLINE uint32_t gda_gcm_open(struct gda *g, LDS uint32_t *fr,
 		x[1] = lane ? 64 : aes_bswap32(seq);
 		x[2] = 0;
 		x[3] = lane ? 8 * clen : 0;
-		gda_ghash_add(z, x, hpow, lane ? 1 : m);
+		gde_ghash_add(z, x, hpow, lane ? 1 : m);
 	}
 
 	/* Every lane's sum: each half's in each of its lanes, then the two. */
 	gcm_reduce(acc, z);
 #pragma unroll
 	for (w = 0; w < 4; w++) {
-		acc[w] ^= __builtin_amdgcn_ds_swizzle(acc[w], GDA_SWIZZLE_XOR(16));
-		acc[w] ^= __builtin_amdgcn_ds_swizzle(acc[w], GDA_SWIZZLE_XOR(8));
-		acc[w] ^= __builtin_amdgcn_ds_swizzle(acc[w], GDA_SWIZZLE_XOR(4));
-		acc[w] ^= __builtin_amdgcn_ds_swizzle(acc[w], GDA_SWIZZLE_XOR(2));
-		acc[w] ^= __builtin_amdgcn_ds_swizzle(acc[w], GDA_SWIZZLE_XOR(1));
+		acc[w] ^= __builtin_amdgcn_ds_swizzle(acc[w], GDE_SWIZZLE_XOR(16));
+		acc[w] ^= __builtin_amdgcn_ds_swizzle(acc[w], GDE_SWIZZLE_XOR(8));
+		acc[w] ^= __builtin_amdgcn_ds_swizzle(acc[w], GDE_SWIZZLE_XOR(4));
+		acc[w] ^= __builtin_amdgcn_ds_swizzle(acc[w], GDE_SWIZZLE_XOR(2));
+		acc[w] ^= __builtin_amdgcn_ds_swizzle(acc[w], GDE_SWIZZLE_XOR(1));
 		acc[w] = __builtin_amdgcn_readlane(acc[w], 0) ^
 			 __builtin_amdgcn_readlane(acc[w], 32);
 	}
@@ -518,15 +518,15 @@ static INLINE uint32_t gda_gcm_open(struct gda *g, LDS uint32_t *fr,
 #pragma unroll
 	for (i = 0; i < 4; i++)
 		fail |= (acc[i] ^ x[i]) !=
-			aes_bswap32(gda_lds32u(fr, 4 * pw + clen + 4 * i));
-	gda_prof(dbg, GDA_PROF_POLY, t0);
+			aes_bswap32(gde_lds32u(fr, 4 * pw + clen + 4 * i));
+	gde_prof(dbg, GDE_PROF_POLY, t0);
 	/* A packet the tag fails is dropped: nothing to decrypt. */
 	if (uniform32(fail))
 		return 1;
-	t0 = gda_cyc();
+	t0 = gde_cyc();
 
-	gda_gcm_ctr(fr, pw, t, rk, rounds, salt, iv_lo, iv_hi, clen);
-	gda_prof(dbg, GDA_PROF_DECRYPT, t0);
+	gde_gcm_ctr(fr, pw, t, rk, rounds, salt, iv_lo, iv_hi, clen);
+	gde_prof(dbg, GDE_PROF_DECRYPT, t0);
 	return 0;
 }
 
@@ -540,19 +540,19 @@ static INLINE uint32_t gda_gcm_open(struct gda *g, LDS uint32_t *fr,
  * KNOD_PERSIST_PASS_IPSEC* bits, zero for one left alone; *@in_lds whether
  * the copy is there to go out.
  */
-static INLINE uint32_t gda_ipsec_rx(struct gda *g, GLOBAL uint8_t *src,
+static INLINE uint32_t gde_ipsec_rx(struct gde *g, GLOBAL uint8_t *src,
 				    uint32_t off, uint32_t len,
-				    struct gda_sa_cache *sc, uint32_t *in_lds)
+				    struct gde_sa_cache *sc, uint32_t *in_lds)
 {
 	GLOBAL const struct knod_persistent_ipsec_sa *sa;
 	const CONSTANT uint32_t *rk;
 	GLOBAL const uint8_t *hpow;
 	uint32_t tot, clen, n, m, rounds, salt, spi, seq, i, fail;
 	uint32_t lane = lane_id();
-	LDS uint32_t *fr = gda_ipsec_frame(g);
+	LDS uint32_t *fr = gde_ipsec_frame(g);
 	uint32_t sh = (off + ESP_DATA) & 3, fo = off + 4 - sh;
 	GLOBAL uint32_t *dbg = g->entry->regress_dbg;
-	uint32_t t0 = gda_cyc();
+	uint32_t t0 = gde_cyc();
 	int slot;
 
 	/* The frame into LDS in one go, its payload on a word: copy byte fo
@@ -560,25 +560,25 @@ static INLINE uint32_t gda_ipsec_rx(struct gda *g, GLOBAL uint8_t *src,
 	 */
 	*in_lds = 0;
 	if (len < ESP_DATA + ESP_ICV ||
-	    fo + len + 4 + 16 > KNOD_PERSIST_GDA_IPSEC_FRAME_BYTES)
+	    fo + len + 4 + 16 > KNOD_PERSIST_GDE_IPSEC_FRAME_BYTES)
 		return 0;
-	gda_ipsec_fetch(fr, src, sh, fo + len + 4, lane);
-	gda_prof(dbg, GDA_PROF_FETCH, t0);
+	gde_ipsec_fetch(fr, src, sh, fo + len + 4, lane);
+	gde_prof(dbg, GDE_PROF_FETCH, t0);
 	*in_lds = 1;
-	if (gda_lds_be16(fr, fo + 12) != 0x0800 ||
-	    (gda_lds32u(fr, fo + 14) & 0xff) != 0x45 ||
-	    (gda_lds_be16(fr, fo + 20) & 0x3fff) ||
-	    (gda_lds32u(fr, fo + 20) >> 24) != 50)
+	if (gde_lds_be16(fr, fo + 12) != 0x0800 ||
+	    (gde_lds32u(fr, fo + 14) & 0xff) != 0x45 ||
+	    (gde_lds_be16(fr, fo + 20) & 0x3fff) ||
+	    (gde_lds32u(fr, fo + 20) >> 24) != 50)
 		return 0;
-	tot = uniform32(gda_lds_be16(fr, fo + 16));
+	tot = uniform32(gde_lds_be16(fr, fo + 16));
 	if (tot < ESP_DATA - 14 + ESP_ICV || 14 + tot > len)
 		return 0;
 	clen = 14 + tot - ESP_DATA - ESP_ICV;
 	n = (clen + 15) / 16;
 	m = n + 2;
-	spi = uniform32(gda_lds32u(fr, fo + ESP_SPI));
+	spi = uniform32(gde_lds32u(fr, fo + ESP_SPI));
 	if (sc->slot == ~0u || sc->spi != spi) {
-		slot = (int)uniform32(gda_ipsec_sa(g, spi));
+		slot = (int)uniform32(gde_ipsec_sa(g, spi));
 		if (slot < 0)
 			return 0;
 		sa = (GLOBAL const struct knod_persistent_ipsec_sa *)
@@ -600,19 +600,19 @@ static INLINE uint32_t gda_ipsec_rx(struct gda *g, GLOBAL uint8_t *src,
 	rk = (const CONSTANT uint32_t *)sc->rk;
 
 	if (!rounds) {
-		seq = uniform32(gda_lds32u(fr, fo + ESP_SPI + 4));
-		fail = gda_chacha_rx(fr, (fo + ESP_DATA) / 4,
+		seq = uniform32(gde_lds32u(fr, fo + ESP_SPI + 4));
+		fail = gde_chacha_rx(fr, (fo + ESP_DATA) / 4,
 				     fo + ESP_IV, sc->key, salt, spi, seq, clen,
 				     lane, dbg, 0);
 #ifdef KNOD_IPSEC_PROF
 		if (!lane)
-			add((gptr)&dbg[GDA_PROF_PKTS], 1);
+			add((gptr)&dbg[GDE_PROF_PKTS], 1);
 #endif
 		/* The stack need not sum the plaintext again: it is here. */
 		return KNOD_PERSIST_PASS_IPSEC |
 		       slot << KNOD_PERSIST_PASS_IPSEC_SA_SHIFT |
 		       (fail ? KNOD_PERSIST_PASS_IPSEC_FAIL :
-			uniform32(gda_ipsec_inner_csum(fr, fo + ESP_DATA,
+			uniform32(gde_ipsec_inner_csum(fr, fo + ESP_DATA,
 						       clen)) ?
 			KNOD_PERSIST_PASS_IPSEC_CSUM : 0);
 	}
@@ -620,36 +620,36 @@ static INLINE uint32_t gda_ipsec_rx(struct gda *g, GLOBAL uint8_t *src,
 	if (m > KNOD_PERSIST_IPSEC_HPOW)
 		return 0;
 	hpow = (GLOBAL const uint8_t *)sc->hpow;
-	seq = uniform32(gda_lds32u(fr, fo + ESP_SPI + 4));
-	fail = gda_gcm_open(g, fr, (fo + ESP_DATA) / 4, fo + ESP_IV, rk, rounds,
+	seq = uniform32(gde_lds32u(fr, fo + ESP_SPI + 4));
+	fail = gde_gcm_open(g, fr, (fo + ESP_DATA) / 4, fo + ESP_IV, rk, rounds,
 			    salt, hpow, spi, seq, clen, dbg);
 #ifdef KNOD_IPSEC_PROF
 	if (!lane)
-		add((gptr)&dbg[GDA_PROF_PKTS], 1);
+		add((gptr)&dbg[GDE_PROF_PKTS], 1);
 #endif
 	return KNOD_PERSIST_PASS_IPSEC | slot << KNOD_PERSIST_PASS_IPSEC_SA_SHIFT |
 	       (fail ? KNOD_PERSIST_PASS_IPSEC_FAIL :
-		uniform32(gda_ipsec_inner_csum(fr, fo + ESP_DATA, clen)) ?
+		uniform32(gde_ipsec_inner_csum(fr, fo + ESP_DATA, clen)) ?
 		KNOD_PERSIST_PASS_IPSEC_CSUM : 0);
 }
 
-static INLINE void gda_ipsec_out(GLOBAL uint8_t *dst, LDS const uint32_t *fr,
+static INLINE void gde_ipsec_out(GLOBAL uint8_t *dst, LDS const uint32_t *fr,
 				 uint32_t off, uint32_t n);
 
 /*
  * A round's PASS packet, decrypted in LDS if it is ESP of an SA, out to
  * @dst: @src the 16 bytes it starts in, the packet @off past them and @len
- * long, @copy bytes from there to go; one gda_ipsec_rx() does not open goes
+ * long, @copy bytes from there to go; one gde_ipsec_rx() does not open goes
  * as it is.  Its PASS entry's KNOD_PERSIST_PASS_IPSEC* bits.
  */
-static INLINE uint32_t gda_ipsec_job(struct gda *g, struct gda_sa_cache *sc,
+static INLINE uint32_t gde_ipsec_job(struct gde *g, struct gde_sa_cache *sc,
 				     GLOBAL uint8_t *src, GLOBAL uint8_t *dst,
 				     uint32_t off, uint32_t len, uint32_t copy)
 {
-	uint32_t in_lds = 0, b = gda_ipsec_rx(g, src, off, len, sc, &in_lds), i;
+	uint32_t in_lds = 0, b = gde_ipsec_rx(g, src, off, len, sc, &in_lds), i;
 
 	if (in_lds)
-		gda_ipsec_out(dst, gda_ipsec_frame(g), off, copy);
+		gde_ipsec_out(dst, gde_ipsec_frame(g), off, copy);
 	else
 		/* Rare here: a kilobyte at a time keeps the registers for
 		 * the decrypting.
@@ -666,7 +666,7 @@ static INLINE uint32_t gda_ipsec_job(struct gda *g, struct gda_sa_cache *sc,
  * of this round or the last, and gets nothing - a round sees at most its
  * jobs and a try a wave, nowhere near taken's 16 bits.
  */
-static INLINE uint32_t gda_job_take(jobs_t jt, uint32_t *k)
+static INLINE uint32_t gde_job_take(jobs_t jt, uint32_t *k)
 {
 	GLOBAL uint64_t *p = (GLOBAL uint64_t *)&jt->state;
 	uint32_t got = 0, n = 0;
@@ -689,7 +689,7 @@ static INLINE uint32_t gda_job_take(jobs_t jt, uint32_t *k)
  * up to four kilobytes of them, and one wait before the stores, not a wait
  * a kilobyte.
  */
-static INLINE void gda_copy(GLOBAL uint8_t *dst, GLOBAL const uint8_t *src,
+static INLINE void gde_copy(GLOBAL uint8_t *dst, GLOBAL const uint8_t *src,
 			    uint32_t n)
 {
 	uint32_t b, i;
@@ -708,35 +708,35 @@ static INLINE void gda_copy(GLOBAL uint8_t *dst, GLOBAL const uint8_t *src,
 }
 
 /* Whether the host has frames waiting to go. */
-static INLINE uint32_t gda_htx_pending(struct gda *g)
+static INLINE uint32_t gde_htx_pending(struct gde *g)
 {
 	if (!GL64(g, HTX) || GL(g, TX_DEAD))
 		return 0;
 	return get32(&g->entry->htx_pc) != get32(&g->entry->htx_cc);
 }
 
-#ifdef GDA_IPSEC
-static INLINE void gda_ipsec_out(GLOBAL uint8_t *dst, LDS const uint32_t *fr,
+#ifdef GDE_IPSEC
+static INLINE void gde_ipsec_out(GLOBAL uint8_t *dst, LDS const uint32_t *fr,
 				 uint32_t off, uint32_t n);
 
 /*
  * AES-GCM over the payload in @fr at word @pw: the counter blocks over it, a
  * lane a block, then GHASH over what that made and the tag past it.
  */
-static INLINE void gda_gcm_seal(struct gda *g, LDS uint32_t *fr, uint32_t pw,
+static INLINE void gde_gcm_seal(struct gde *g, LDS uint32_t *fr, uint32_t pw,
 				uint32_t iv, const CONSTANT uint32_t *rk,
 				uint32_t rounds, uint32_t salt,
 				GLOBAL const uint8_t *hpow, uint32_t spi,
 				uint32_t seq, uint32_t clen)
 {
-	LDS const uint32_t *t = gda_aes_tab(g);
+	LDS const uint32_t *t = gde_aes_tab(g);
 	uint32_t n = (clen + 15) / 16, m = n + 2, lane = lane_id();
-	uint32_t iv_lo = uniform32(gda_lds32u(fr, iv));
-	uint32_t iv_hi = uniform32(gda_lds32u(fr, iv + 4));
+	uint32_t iv_lo = uniform32(gde_lds32u(fr, iv));
+	uint32_t iv_hi = uniform32(gde_lds32u(fr, iv + 4));
 	uint32_t z[8] = { 0 }, acc[4], x[4], k[4], j, b, i, w;
 
 	GCM_HERE(lane);
-	gda_gcm_ctr(fr, pw, t, rk, rounds, salt, iv_lo, iv_hi, clen);
+	gde_gcm_ctr(fr, pw, t, rk, rounds, salt, iv_lo, iv_hi, clen);
 
 #pragma clang loop unroll(disable)
 	for (j = 1 + lane; j <= n; j += 64) {
@@ -747,7 +747,7 @@ static INLINE void gda_gcm_seal(struct gda *g, LDS uint32_t *fr, uint32_t pw,
 			x[i] = aes_bswap32(b >= clen ? 0 : b + 4 <= clen ? w :
 					   w & ((1u << (8 * (clen - b))) - 1));
 		}
-		gda_ghash_add(z, x, hpow, m - j);
+		gde_ghash_add(z, x, hpow, m - j);
 	}
 	/* The AAD, SPI and sequence, at the furthest power; the lengths in
 	 * bits at the nearest.
@@ -757,17 +757,17 @@ static INLINE void gda_gcm_seal(struct gda *g, LDS uint32_t *fr, uint32_t pw,
 		x[1] = lane ? 64 : aes_bswap32(seq);
 		x[2] = 0;
 		x[3] = lane ? 8 * clen : 0;
-		gda_ghash_add(z, x, hpow, lane ? 1 : m);
+		gde_ghash_add(z, x, hpow, lane ? 1 : m);
 	}
 
 	gcm_reduce(acc, z);
 #pragma unroll
 	for (w = 0; w < 4; w++) {
-		acc[w] ^= __builtin_amdgcn_ds_swizzle(acc[w], GDA_SWIZZLE_XOR(16));
-		acc[w] ^= __builtin_amdgcn_ds_swizzle(acc[w], GDA_SWIZZLE_XOR(8));
-		acc[w] ^= __builtin_amdgcn_ds_swizzle(acc[w], GDA_SWIZZLE_XOR(4));
-		acc[w] ^= __builtin_amdgcn_ds_swizzle(acc[w], GDA_SWIZZLE_XOR(2));
-		acc[w] ^= __builtin_amdgcn_ds_swizzle(acc[w], GDA_SWIZZLE_XOR(1));
+		acc[w] ^= __builtin_amdgcn_ds_swizzle(acc[w], GDE_SWIZZLE_XOR(16));
+		acc[w] ^= __builtin_amdgcn_ds_swizzle(acc[w], GDE_SWIZZLE_XOR(8));
+		acc[w] ^= __builtin_amdgcn_ds_swizzle(acc[w], GDE_SWIZZLE_XOR(4));
+		acc[w] ^= __builtin_amdgcn_ds_swizzle(acc[w], GDE_SWIZZLE_XOR(2));
+		acc[w] ^= __builtin_amdgcn_ds_swizzle(acc[w], GDE_SWIZZLE_XOR(1));
 		acc[w] = __builtin_amdgcn_readlane(acc[w], 0) ^
 			 __builtin_amdgcn_readlane(acc[w], 32);
 	}
@@ -785,47 +785,47 @@ static INLINE void gda_gcm_seal(struct gda *g, LDS uint32_t *fr, uint32_t pw,
 	__builtin_amdgcn_fence(__ATOMIC_SEQ_CST, "wavefront");
 }
 
-static INLINE uint32_t gda_lds8(LDS const uint32_t *fr, uint32_t b)
+static INLINE uint32_t gde_lds8(LDS const uint32_t *fr, uint32_t b)
 {
-	return gda_lds32u(fr, b) & 0xff;
+	return gde_lds32u(fr, b) & 0xff;
 }
 
-static INLINE void gda_lds_put8(LDS uint32_t *fr, uint32_t b, uint32_t v)
+static INLINE void gde_lds_put8(LDS uint32_t *fr, uint32_t b, uint32_t v)
 {
 	((LDS uint8_t *)fr)[b] = v;
 }
 
-static INLINE void gda_lds_put_be16(LDS uint32_t *fr, uint32_t b, uint32_t v)
+static INLINE void gde_lds_put_be16(LDS uint32_t *fr, uint32_t b, uint32_t v)
 {
-	gda_lds_put8(fr, b, v >> 8);
-	gda_lds_put8(fr, b + 1, v);
+	gde_lds_put8(fr, b, v >> 8);
+	gde_lds_put8(fr, b + 1, v);
 }
 
-static INLINE uint32_t gda_lds_be32(LDS const uint32_t *fr, uint32_t b)
+static INLINE uint32_t gde_lds_be32(LDS const uint32_t *fr, uint32_t b)
 {
-	return bswap32(gda_lds32u(fr, b));
+	return bswap32(gde_lds32u(fr, b));
 }
 
-static INLINE void gda_lds_put_be32(LDS uint32_t *fr, uint32_t b, uint32_t v)
+static INLINE void gde_lds_put_be32(LDS uint32_t *fr, uint32_t b, uint32_t v)
 {
-	gda_lds_put_be16(fr, b, v >> 16);
-	gda_lds_put_be16(fr, b + 2, v);
+	gde_lds_put_be16(fr, b, v >> 16);
+	gde_lds_put_be16(fr, b + 2, v);
 }
 
 /* The checksum of the IPv4 header at byte @b, by one lane. */
-static INLINE void gda_lds_ip_csum(LDS uint32_t *fr, uint32_t b)
+static INLINE void gde_lds_ip_csum(LDS uint32_t *fr, uint32_t b)
 {
-	uint32_t ihl = 4 * (gda_lds8(fr, b) & 15), i, v;
+	uint32_t ihl = 4 * (gde_lds8(fr, b) & 15), i, v;
 	uint64_t sum = 0;
 
-	gda_lds_put_be16(fr, b + 10, 0);
+	gde_lds_put_be16(fr, b + 10, 0);
 	for (i = 0; i < ihl; i += 4)
-		sum += gda_lds32u(fr, b + i);
+		sum += gde_lds32u(fr, b + i);
 	while (sum >> 16)
 		sum = (sum & 0xffff) + (sum >> 16);
 	v = ~sum & 0xffff;
-	gda_lds_put8(fr, b + 10, v);
-	gda_lds_put8(fr, b + 11, v >> 8);
+	gde_lds_put8(fr, b + 10, v);
+	gde_lds_put8(fr, b + 11, v >> 8);
 }
 
 /*
@@ -835,7 +835,7 @@ static INLINE void gda_lds_ip_csum(LDS uint32_t *fr, uint32_t b)
  * and its trailer written; the inner TCP or UDP checksum filled in.
  * Whether the frame is one it can do that to.
  */
-static INLINE uint32_t gda_htx_prep(LDS uint32_t *fr, uint32_t fo,
+static INLINE uint32_t gde_htx_prep(LDS uint32_t *fr, uint32_t fo,
 				    uint32_t len, uint64_t e, uint64_t x)
 {
 	uint32_t next = KNOD_PERSIST_HTX_NEXT(x), l4 = KNOD_PERSIST_HTX_L4(x);
@@ -848,7 +848,7 @@ static INLINE uint32_t gda_htx_prep(LDS uint32_t *fr, uint32_t fo,
 		return 0;
 	clen = len - ESP_DATA - ESP_ICV;
 	if (!gso)
-		pad = gda_lds8(fr, fo + ESP_DATA + clen - 2);
+		pad = gde_lds8(fr, fo + ESP_DATA + clen - 2);
 	if (pad + 2 > clen)
 		return 0;
 	/* The plaintext's end: the trailer's start. */
@@ -856,45 +856,45 @@ static INLINE uint32_t gda_htx_prep(LDS uint32_t *fr, uint32_t fo,
 	ip = next == 4 ? ESP_DATA : 14;
 	if (l4 < ip + 20 || l4 + 8 > end)
 		return 0;
-	proto = next == 4 ? gda_lds8(fr, fo + ip + 9) : next;
+	proto = next == 4 ? gde_lds8(fr, fo + ip + 9) : next;
 
 	if (gso && !lane) {
 		uint32_t lo, hi, f;
 
 		for (i = 0; i < pad; i++)
-			gda_lds_put8(fr, fo + end + i, i + 1);
-		gda_lds_put8(fr, fo + end + pad, pad);
-		gda_lds_put8(fr, fo + end + pad + 1, next);
-		gda_lds_put_be16(fr, fo + 16, len - 14);
-		gda_lds_put_be16(fr, fo + 18, gda_lds_be16(fr, fo + 18) + seg);
-		gda_lds_ip_csum(fr, fo + 14);
-		gda_lds_put_be32(fr, fo + ESP_SPI + 4,
-				 gda_lds_be32(fr, fo + ESP_SPI + 4) + seg);
+			gde_lds_put8(fr, fo + end + i, i + 1);
+		gde_lds_put8(fr, fo + end + pad, pad);
+		gde_lds_put8(fr, fo + end + pad + 1, next);
+		gde_lds_put_be16(fr, fo + 16, len - 14);
+		gde_lds_put_be16(fr, fo + 18, gde_lds_be16(fr, fo + 18) + seg);
+		gde_lds_ip_csum(fr, fo + 14);
+		gde_lds_put_be32(fr, fo + ESP_SPI + 4,
+				 gde_lds_be32(fr, fo + ESP_SPI + 4) + seg);
 		/* The IV is the 64-bit sequence. */
-		hi = gda_lds_be32(fr, fo + ESP_IV);
-		lo = gda_lds_be32(fr, fo + ESP_IV + 4);
+		hi = gde_lds_be32(fr, fo + ESP_IV);
+		lo = gde_lds_be32(fr, fo + ESP_IV + 4);
 		hi += lo + seg < lo;
-		gda_lds_put_be32(fr, fo + ESP_IV, hi);
-		gda_lds_put_be32(fr, fo + ESP_IV + 4, lo + seg);
+		gde_lds_put_be32(fr, fo + ESP_IV, hi);
+		gde_lds_put_be32(fr, fo + ESP_IV + 4, lo + seg);
 		if (next == 4) {
-			gda_lds_put_be16(fr, fo + ip + 2, end - ip);
-			gda_lds_put_be16(fr, fo + ip + 4,
-					 gda_lds_be16(fr, fo + ip + 4) + seg);
-			gda_lds_ip_csum(fr, fo + ip);
+			gde_lds_put_be16(fr, fo + ip + 2, end - ip);
+			gde_lds_put_be16(fr, fo + ip + 4,
+					 gde_lds_be16(fr, fo + ip + 4) + seg);
+			gde_lds_ip_csum(fr, fo + ip);
 		}
 		if (proto == 6) {
-			gda_lds_put_be32(fr, fo + l4 + 4,
-					 gda_lds_be32(fr, fo + l4 + 4) +
+			gde_lds_put_be32(fr, fo + l4 + 4,
+					 gde_lds_be32(fr, fo + l4 + 4) +
 					 seg * KNOD_PERSIST_HTX_MSS(x));
 			/* FIN and PSH on the last segment only, CWR on the
 			 * first.
 			 */
-			f = gda_lds8(fr, fo + l4 + 13);
+			f = gde_lds8(fr, fo + l4 + 13);
 			if (!(e & KNOD_PERSIST_HTX_LAST))
 				f &= ~0x09u;
 			if (seg)
 				f &= ~0x80u;
-			gda_lds_put8(fr, fo + l4 + 13, f);
+			gde_lds_put8(fr, fo + l4 + 13, f);
 		}
 	}
 	__builtin_amdgcn_fence(__ATOMIC_SEQ_CST, "wavefront");
@@ -903,29 +903,29 @@ static INLINE uint32_t gda_htx_prep(LDS uint32_t *fr, uint32_t fo,
 		return 1;
 	c = l4 + (proto == 6 ? 16 : 6);
 	if (!lane)
-		gda_lds_put_be16(fr, fo + c, 0);
+		gde_lds_put_be16(fr, fo + c, 0);
 	__builtin_amdgcn_fence(__ATOMIC_SEQ_CST, "wavefront");
-	/* As gda_ipsec_inner_csum() checks it: words in memory order, the
+	/* As gde_ipsec_inner_csum() checks it: words in memory order, the
 	 * pseudo-header's too.
 	 */
 	n = end - l4;
 	for (i = lane; 4 * i < n; i += 64) {
 		b = 4 * i;
-		w = gda_lds32u(fr, fo + l4 + b);
+		w = gde_lds32u(fr, fo + l4 + b);
 		if (b + 4 > n)
 			w &= (1u << (8 * (n - b))) - 1;
 		sum += w;
 	}
 	if (!lane)
-		sum += (uint64_t)gda_lds32u(fr, fo + ip + 12) +
-		       gda_lds32u(fr, fo + ip + 16) +
+		sum += (uint64_t)gde_lds32u(fr, fo + ip + 12) +
+		       gde_lds32u(fr, fo + ip + 16) +
 		       (proto << 8 | (n & 0xff) << 24 | (n >> 8) << 16);
-	v = ~gda_wave_fold(sum) & 0xffff;
+	v = ~gde_wave_fold(sum) & 0xffff;
 	if (proto == 17 && !v)
 		v = 0xffff;
 	if (!lane) {
-		gda_lds_put8(fr, fo + c, v);
-		gda_lds_put8(fr, fo + c + 1, v >> 8);
+		gde_lds_put8(fr, fo + c, v);
+		gde_lds_put8(fr, fo + c + 1, v >> 8);
 	}
 	__builtin_amdgcn_fence(__ATOMIC_SEQ_CST, "wavefront");
 	return 1;
@@ -937,29 +937,29 @@ static INLINE uint32_t gda_htx_prep(LDS uint32_t *fr, uint32_t fo,
  * @e and its second word @x say what is to be done to it first.  One the
  * engine cannot seal is not sent at all.
  */
-static INLINE int gda_htx_seal(struct gda *g, GLOBAL uint8_t *dst,
+static INLINE int gde_htx_seal(struct gde *g, GLOBAL uint8_t *dst,
 			       GLOBAL const uint8_t *src, uint32_t len,
 			       uint32_t slot, int gcm, uint64_t e, uint64_t x)
 {
 	GLOBAL const struct knod_persistent_ipsec_sa *sa;
-	LDS uint32_t *fr = gda_ipsec_frame(g);
+	LDS uint32_t *fr = gde_ipsec_frame(g);
 	uint32_t fo = 4 - (ESP_DATA & 3), key[8], tot, clen, spi, seq, i;
 	uint32_t rounds, salt;
 	const CONSTANT uint32_t *rk;
 
 	if (len < ESP_DATA + ESP_ICV ||
-	    fo + len + 4 + 16 > KNOD_PERSIST_GDA_IPSEC_FRAME_BYTES)
+	    fo + len + 4 + 16 > KNOD_PERSIST_GDE_IPSEC_FRAME_BYTES)
 		return 0;
 	sa = (GLOBAL const struct knod_persistent_ipsec_sa *)
 	     GL64(g, IPSEC_SA) + slot;
 	if (!uniform32(get32(&sa->active)))
 		return 0;
-	gda_ipsec_fetch(fr, src, ESP_DATA & 3, fo + len + 4, lane_id());
+	gde_ipsec_fetch(fr, src, ESP_DATA & 3, fo + len + 4, lane_id());
 	if ((e & (KNOD_PERSIST_HTX_CSUM | KNOD_PERSIST_HTX_GSO)) &&
-	    !gda_htx_prep(fr, fo, len, e, x))
+	    !gde_htx_prep(fr, fo, len, e, x))
 		return 0;
-	spi = uniform32(gda_lds32u(fr, fo + ESP_SPI));
-	tot = uniform32(gda_lds_be16(fr, fo + 16));
+	spi = uniform32(gde_lds32u(fr, fo + ESP_SPI));
+	tot = uniform32(gde_lds_be16(fr, fo + 16));
 	if (spi != uniform32(get32(&sa->spi)) ||
 	    tot < ESP_DATA - 14 + ESP_ICV || 14 + tot > len)
 		return 0;
@@ -967,37 +967,37 @@ static INLINE int gda_htx_seal(struct gda *g, GLOBAL uint8_t *dst,
 	rk = (const CONSTANT uint32_t *)uniform64(get64(&sa->rk));
 	rounds = uniform32(get32(&sa->rounds));
 	salt = uniform32(get32(&sa->salt));
-	seq = uniform32(gda_lds32u(fr, fo + ESP_SPI + 4));
+	seq = uniform32(gde_lds32u(fr, fo + ESP_SPI + 4));
 	if (!!rounds != !!gcm)
 		return 0;
 	/* GHASH's powers of H: the SA's table has so many. */
 	if (gcm && (clen + 15) / 16 + 2 > KNOD_PERSIST_IPSEC_HPOW)
 		return 0;
 	if (gcm) {
-		gda_gcm_seal(g, fr, (fo + ESP_DATA) / 4, fo + ESP_IV, rk,
+		gde_gcm_seal(g, fr, (fo + ESP_DATA) / 4, fo + ESP_IV, rk,
 			     rounds, salt,
 			     (GLOBAL const uint8_t *)uniform64(get64(&sa->hpow)),
 			     spi, seq, clen);
 	} else {
 		for (i = 0; i < 8; i++)
 			key[i] = uniform32(rk[i]);
-		gda_chacha_rx(fr, (fo + ESP_DATA) / 4, fo + ESP_IV, key, salt,
+		gde_chacha_rx(fr, (fo + ESP_DATA) / 4, fo + ESP_IV, key, salt,
 			      spi, seq, clen, lane_id(),
 			      g->entry->regress_dbg, 1);
 	}
-	gda_ipsec_out(dst, fr, 0, (len + 15) & ~15u);
+	gde_ipsec_out(dst, fr, 0, (len + 15) & ~15u);
 	return 1;
 }
 #endif
 
 /* The host's TX buffer, and the frames in it that go this round. */
-struct gda_htx {
+struct gde_htx {
 	GLOBAL uint8_t *htx, *ring, *ctl;
 	uint32_t mask, pool, pmask, cc, n;
 };
 
 /* Up to @room of the frames waiting, sixty-four at most. */
-static INLINE void gda_htx_take(struct gda *g, struct gda_htx *h,
+static INLINE void gde_htx_take(struct gde *g, struct gde_htx *h,
 				uint32_t room)
 {
 	h->mask = get32(&g->entry->htx_mask);
@@ -1013,19 +1013,19 @@ static INLINE void gda_htx_take(struct gda *g, struct gda_htx *h,
 }
 
 /* Frame @l's ring entry, and its second word. */
-static INLINE uint64_t gda_htx_entry(struct gda_htx *h, uint32_t l)
+static INLINE uint64_t gde_htx_entry(struct gde_htx *h, uint32_t l)
 {
 	return get64(h->ring + KNOD_PERSIST_HTX_ENTRY * ((h->cc + l) & h->mask));
 }
 
-static INLINE uint64_t gda_htx_entry2(struct gda_htx *h, uint32_t l)
+static INLINE uint64_t gde_htx_entry2(struct gde_htx *h, uint32_t l)
 {
 	return get64(h->ring + KNOD_PERSIST_HTX_ENTRY * ((h->cc + l) & h->mask) +
 		     8);
 }
 
 /* Frame @l's entry, where it is and where it goes. */
-static INLINE uint64_t gda_htx_frame(struct gda *g, struct gda_htx *h,
+static INLINE uint64_t gde_htx_frame(struct gde *g, struct gde_htx *h,
 				     uint32_t l, GLOBAL const uint8_t **src,
 				     GLOBAL uint8_t **dst)
 {
@@ -1035,11 +1035,11 @@ static INLINE uint64_t gda_htx_frame(struct gda *g, struct gda_htx *h,
 	       KNOD_PERSIST_HTX_HEAD;
 	*dst = (GLOBAL uint8_t *)GL64(g, RX_BASE) +
 	       ((uint64_t)(h->pool + ((h->cc + l) & h->pmask)) << shift);
-	return uniform64(gda_htx_entry(h, l));
+	return uniform64(gde_htx_entry(h, l));
 }
 
 /* The SQ's room for the host's frames once the round's own are on it. */
-static INLINE uint32_t gda_htx_room(struct gda *g)
+static INLINE uint32_t gde_htx_room(struct gde *g)
 {
 	if (!GL64(g, HTX) || !GL(g, SQ_MASK) || GL(g, TX_DEAD))
 		return 0;
@@ -1047,9 +1047,9 @@ static INLINE uint32_t gda_htx_room(struct gda *g)
 	       (GL(g, SQ_PC) - GL(g, SQ_CC));
 }
 
-#ifdef GDA_IPSEC
+#ifdef GDE_IPSEC
 /* Whether frame entry @e is ESP of an AES-GCM SA. */
-static INLINE int gda_htx_is_gcm(struct gda *g, uint64_t e)
+static INLINE int gde_htx_is_gcm(struct gde *g, uint64_t e)
 {
 	GLOBAL const struct knod_persistent_ipsec_sa *sa;
 
@@ -1061,7 +1061,7 @@ static INLINE int gda_htx_is_gcm(struct gda *g, uint64_t e)
 }
 
 /* Job @k of table @jt done by this wave, its result @b: out, then counted. */
-static INLINE void gda_job_done(jobs_t jt, uint32_t k, uint32_t b)
+static INLINE void gde_job_done(jobs_t jt, uint32_t k, uint32_t b)
 {
 	if (!lane_id())
 		store((gptr)&jt->job[k].meta, b);
@@ -1071,54 +1071,54 @@ static INLINE void gda_job_done(jobs_t jt, uint32_t k, uint32_t b)
 }
 
 /* PASS packet job @k: opened if it is ESP of an SA, else copied as it is. */
-static INLINE void gda_job_open(struct gda *g, struct gda_sa_cache *sc,
+static INLINE void gde_job_open(struct gde *g, struct gde_sa_cache *sc,
 				jobs_t jt, uint32_t k)
 {
-	GLOBAL struct knod_persistent_gda_job *jb = &jt->job[k];
+	GLOBAL struct knod_persistent_gde_job *jb = &jt->job[k];
 	uint32_t ol = uniform32(get32(&jb->offlen));
 
-	gda_job_done(jt, k, gda_ipsec_job(g, sc,
+	gde_job_done(jt, k, gde_ipsec_job(g, sc,
 		(GLOBAL uint8_t *)uniform64(get64(&jb->src)),
 		(GLOBAL uint8_t *)uniform64(get64(&jb->dst)),
 		ol & 0xffff, ol >> 16, uniform32(get32(&jb->copy))));
 }
 
 /* Host frame job @k: sealed where it is, if it is a frame the engine can. */
-static INLINE void gda_job_seal(struct gda *g, jobs_t jt, uint32_t k)
+static INLINE void gde_job_seal(struct gde *g, jobs_t jt, uint32_t k)
 {
-	GLOBAL struct knod_persistent_gda_job *jb = &jt->job[k];
+	GLOBAL struct knod_persistent_gde_job *jb = &jt->job[k];
 	uint64_t e = uniform64((uint64_t)get32(&jb->copy) << 32 |
 			       get32(&jb->offlen));
 	GLOBAL uint8_t *fr = (GLOBAL uint8_t *)uniform64(get64(&jb->src));
 
-	gda_job_done(jt, k, (e & KNOD_PERSIST_HTX_INPLACE) &&
+	gde_job_done(jt, k, (e & KNOD_PERSIST_HTX_INPLACE) &&
 		     KNOD_PERSIST_HTX_ESP_OFF(e) == ESP_SPI &&
-		     gda_htx_seal(g, fr, fr, KNOD_PERSIST_HTX_LEN(e),
-				  KNOD_PERSIST_HTX_SA(e), gda_htx_is_gcm(g, e),
+		     gde_htx_seal(g, fr, fr, KNOD_PERSIST_HTX_LEN(e),
+				  KNOD_PERSIST_HTX_SA(e), gde_htx_is_gcm(g, e),
 				  e, uniform64(get64(&jb->dst))));
 }
 
 /* Job @k, whichever kind. */
-static INLINE void gda_job_run(struct gda *g, struct gda_sa_cache *sc,
+static INLINE void gde_job_run(struct gde *g, struct gde_sa_cache *sc,
 			       jobs_t jt, uint32_t k)
 {
-	if (uniform32(get32(&jt->job[k].kind)) == KNOD_PERSIST_GDA_JOB_SEAL)
-		gda_job_seal(g, jt, k);
+	if (uniform32(get32(&jt->job[k].kind)) == KNOD_PERSIST_GDE_JOB_SEAL)
+		gde_job_seal(g, jt, k);
 	else
-		gda_job_open(g, sc, jt, k);
+		gde_job_open(g, sc, jt, k);
 }
 
 /* How long after it last saw jobs a pool wave keeps looking without
  * sleeping, in the 100 MHz steady counter's ticks: a few rounds' time.
  */
-#define GDA_POOL_BUSY_TICKS	10000
+#define GDE_POOL_BUSY_TICKS	10000
 
 /*
  * A pool wave's part in a park, pause value @pause: counted in, and wave 0
  * acks once every wave is - none holds a job then - and out once the host
  * lets them go.  The shader stopping ends it there.
  */
-static INLINE void gda_pool_park(struct gda *g, entry_t e, uint32_t pause,
+static INLINE void gde_pool_park(struct gde *g, entry_t e, uint32_t pause,
 				 uint32_t waves)
 {
 	ctl_t ctl = g->ctl;
@@ -1155,17 +1155,17 @@ static INLINE void gda_pool_park(struct gda *g, entry_t e, uint32_t pause,
 /*
  * The crypto pool's workgroup @j, of a dispatch of its own: a wave at a
  * time, jobs from whichever queue has some, each wave on its own, until the
- * host's pool_stop; between jobs a wave parks for pool_pause.  The GDA
+ * host's pool_stop; between jobs a wave parks for pool_pause.  The GDE
  * dispatch stops and starts with it running on - its words are the pool's.
  */
-static INLINE __attribute__((noreturn)) void gda_pool_run(ctl_t ctl,
+static INLINE __attribute__((noreturn)) void gde_pool_run(ctl_t ctl,
 							   uint32_t j,
 							   uint32_t wave)
 {
-	entry_t e = &ctl->gda[KNOD_PERSIST_MAX_QUEUES + j];
-	uint32_t nq = get32(&ctl->gda_queues), waves = get32(&ctl->gda_waves);
-	struct gda_sa_cache sc = { .slot = ~0u };
-	struct gda g = { .s = 0 };
+	entry_t e = &ctl->gde[KNOD_PERSIST_MAX_QUEUES + j];
+	uint32_t nq = get32(&ctl->gde_queues), waves = get32(&ctl->gde_waves);
+	struct gde_sa_cache sc = { .slot = ~0u };
+	struct gde g = { .s = 0 };
 	uint32_t lane = lane_id(), q, r, k, any, pause, cmd, t0, seen = 0;
 	uint32_t busy = 0;
 	uint64_t mine = 0, st, avail;
@@ -1180,8 +1180,8 @@ static INLINE __attribute__((noreturn)) void gda_pool_run(ctl_t ctl,
 	/* No program, no stack: the waves meet at the bottom of LDS. */
 	SET(&g, LDS, 0);
 	SET(&g, WAVES, waves);
-	g.meet = (LDS struct gda_meet *)(uintptr_t)GL(&g, LDS);
-	gda_ipsec_load(&g, ctl, 1);
+	g.meet = (LDS struct gde_meet *)(uintptr_t)GL(&g, LDS);
+	gde_ipsec_load(&g, ctl, 1);
 	if (!wave && !lane) {
 		g.meet->parked = 0;
 		g.meet->cmd = 0;
@@ -1192,7 +1192,7 @@ static INLINE __attribute__((noreturn)) void gda_pool_run(ctl_t ctl,
 	 * time for every job.
 	 */
 	if (lane < nq)
-		mine = get64(&ctl->gda[lane].jobs);
+		mine = get64(&ctl->gde[lane].jobs);
 	/* Where in the queues this wave looks first, so the pool's waves
 	 * spread over them rather than all try the same.
 	 */
@@ -1205,7 +1205,7 @@ static INLINE __attribute__((noreturn)) void gda_pool_run(ctl_t ctl,
 		 * control block is uncached, and a pool's every wave reading
 		 * it in a loop held up everything else in that memory.
 		 */
-		t0 = gda_cyc();
+		t0 = gde_cyc();
 		if (!wave && t0 - seen >= 1000) {
 			seen = t0;
 			cmd = uniform32(get32(&ctl->pool_stop)) ? ~0u :
@@ -1222,12 +1222,12 @@ static INLINE __attribute__((noreturn)) void gda_pool_run(ctl_t ctl,
 		}
 		pause = cmd;
 		if (pause) {
-			gda_pool_park(&g, e, pause, waves);
+			gde_pool_park(&g, e, pause, waves);
 			/* SAs may have come and gone, keys and all. */
 			sc.slot = ~0u;
 			continue;
 		}
-		gda_prof(e->regress_dbg, KNOD_PERSIST_POOL_PROF_MEET, t0);
+		gde_prof(e->regress_dbg, KNOD_PERSIST_POOL_PROF_MEET, t0);
 #ifdef KNOD_IPSEC_PROF
 		if (!lane)
 			add((gptr)&e->regress_dbg[KNOD_PERSIST_POOL_PROF_LOOPS], 1);
@@ -1236,7 +1236,7 @@ static INLINE __attribute__((noreturn)) void gda_pool_run(ctl_t ctl,
 		/* Every queue's round at once, a lane each: one load, not
 		 * one a queue.
 		 */
-		t0 = gda_cyc();
+		t0 = gde_cyc();
 		st = 0;
 		if (mine)
 			st = __scoped_atomic_load_n(
@@ -1252,10 +1252,10 @@ static INLINE __attribute__((noreturn)) void gda_pool_run(ctl_t ctl,
 					      (uint32_t)(mine >> 32), q) << 32 |
 				      (uint32_t)__builtin_amdgcn_readlane(
 					      (uint32_t)mine, q));
-			if (gda_job_take(jt, &k)) {
-				gda_prof(e->regress_dbg,
+			if (gde_job_take(jt, &k)) {
+				gde_prof(e->regress_dbg,
 					 KNOD_PERSIST_POOL_PROF_LOOK, t0);
-				t0 = gda_cyc();
+				t0 = gde_cyc();
 				/* Round keys come through the scalar cache,
 				 * and an SA comes in with no park: its keys
 				 * where an old SA's were would read as the
@@ -1263,8 +1263,8 @@ static INLINE __attribute__((noreturn)) void gda_pool_run(ctl_t ctl,
 				 * with the cache cleared.
 				 */
 				__builtin_amdgcn_s_dcache_inv();
-				gda_job_run(&g, &sc, jt, k);
-				gda_prof(e->regress_dbg,
+				gde_job_run(&g, &sc, jt, k);
+				gde_prof(e->regress_dbg,
 					 KNOD_PERSIST_POOL_PROF_RUN, t0);
 				any = 1;
 			}
@@ -1274,22 +1274,22 @@ static INLINE __attribute__((noreturn)) void gda_pool_run(ctl_t ctl,
 		 * long without, it sleeps a few microseconds between looks.
 		 */
 		if (!any) {
-			if (t0 - busy < GDA_POOL_BUSY_TICKS)
+			if (t0 - busy < GDE_POOL_BUSY_TICKS)
 				__builtin_amdgcn_s_sleep(2);
 			else
 				__builtin_amdgcn_s_sleep(127);
-			gda_prof(e->regress_dbg, KNOD_PERSIST_POOL_PROF_LOOK,
+			gde_prof(e->regress_dbg, KNOD_PERSIST_POOL_PROF_LOOK,
 				 t0);
 		}
 	}
 }
 #endif
 
-#ifdef GDA_IPSEC
-/* The crypto pool's kernel, from its own entry (src/gda_engine_pool.S). */
-v4u GDA_FN(gda_pool)(ctl_t ctl, uint32_t pool, uint32_t wave)
+#ifdef GDE_IPSEC
+/* The crypto pool's kernel, from its own entry (src/gde_engine_pool.S). */
+v4u GDE_FN(gde_pool)(ctl_t ctl, uint32_t pool, uint32_t wave)
 {
-	gda_pool_run((ctl_t)uniform64((uint64_t)ctl), uniform32(pool),
+	gde_pool_run((ctl_t)uniform64((uint64_t)ctl), uniform32(pool),
 		     uniform32(wave));
 }
 
@@ -1297,16 +1297,16 @@ v4u GDA_FN(gda_pool)(ctl_t ctl, uint32_t pool, uint32_t wave)
  * The frame copy in @fr to the host: @n bytes from its page's sixteen
  * aligned ones the frame starts in, @off bytes in, a lane sixteen bytes.
  */
-static INLINE void gda_ipsec_out(GLOBAL uint8_t *dst, LDS const uint32_t *fr,
+static INLINE void gde_ipsec_out(GLOBAL uint8_t *dst, LDS const uint32_t *fr,
 				 uint32_t off, uint32_t n)
 {
 	uint32_t b, at, sh = (off + ESP_DATA) & 3;
 
 	for (b = 16 * lane_id(); b < n; b += 1024) {
 		at = b + 4 - sh;
-		put128(dst + b, (v4u){ gda_lds32u(fr, at), gda_lds32u(fr, at + 4),
-				       gda_lds32u(fr, at + 8),
-				       gda_lds32u(fr, at + 12) });
+		put128(dst + b, (v4u){ gde_lds32u(fr, at), gde_lds32u(fr, at + 4),
+				       gde_lds32u(fr, at + 8),
+				       gde_lds32u(fr, at + 12) });
 	}
 }
 #else
@@ -1316,10 +1316,10 @@ static INLINE void gda_ipsec_out(GLOBAL uint8_t *dst, LDS const uint32_t *fr,
  * a new build.  A wave the queue does not need, or a queue whose rings the NIC
  * did not give us, ends here.
  */
-static INLINE v4u gda_init(ctl_t ctl, uint32_t queue, uint32_t wave,
+static INLINE v4u gde_init(ctl_t ctl, uint32_t queue, uint32_t wave,
 			   int ordered)
 {
-	struct gda g = { .s = 0 };
+	struct gde g = { .s = 0 };
 	entry_t e;
 	uint64_t sq, db;
 	uint32_t mask, waves;
@@ -1328,8 +1328,8 @@ static INLINE v4u gda_init(ctl_t ctl, uint32_t queue, uint32_t wave,
 	ctl = (ctl_t)uniform64((uint64_t)ctl);
 	queue = uniform32(queue);
 	wave = uniform32(wave);
-	e = &ctl->gda[queue];
-	waves = get32(&ctl->gda_waves);
+	e = &ctl->gde[queue];
+	waves = get32(&ctl->gde_waves);
 	if (!get32(&e->live) || wave >= waves)
 		__builtin_amdgcn_endpgm();
 
@@ -1369,8 +1369,8 @@ static INLINE v4u gda_init(ctl_t ctl, uint32_t queue, uint32_t wave,
 	SET(&g, STAGGER_MASK, get32(&e->stagger_mask));
 	SET64(&g, ROUNDS, get64(&e->rounds));
 	SET(&g, WAVES, waves);
-	SET64(&g, PARAM, get64(&ctl->gda_param));
-	SET(&g, LDS, get32(&ctl->gda_lds));
+	SET64(&g, PARAM, get64(&ctl->gde_param));
+	SET(&g, LDS, get32(&ctl->gde_lds));
 	SET64(&g, RX_BASE, get64(&e->rx_base));
 	SET(&g, PAGE_SHIFT,
 	    load((gptr)(GL64(&g, PARAM) + KNOD_BLOB_PARAM_PAGE_SHIFT)));
@@ -1382,7 +1382,7 @@ static INLINE v4u gda_init(ctl_t ctl, uint32_t queue, uint32_t wave,
 	 * from there.
 	 */
 	SET(&g, LAST_BOUND, fresh ? 0 : get32(&e->rq_bound));
-	gda_load(&g, ctl, queue, wave);
+	gde_load(&g, ctl, queue, wave);
 
 	/* LDS starts undefined: no stop until wave 0 says so, and the gate's
 	 * tables empty.  Every wave has read the entry before wave 0 writes it.
@@ -1403,20 +1403,20 @@ static INLINE v4u gda_init(ctl_t ctl, uint32_t queue, uint32_t wave,
 	if (fresh) {
 		SET(&g, CI, 0);
 		if (!wave)
-			gda_post_rq(&g);
+			gde_post_rq(&g);
 	}
 
 	return (v4u){ g.s, g.packets, g.packets >> 32, 0 };
 }
 
-v4u GDA_FN(gda_init)(ctl_t ctl, uint32_t queue, uint32_t wave)
+v4u GDE_FN(gde_init)(ctl_t ctl, uint32_t queue, uint32_t wave)
 {
-	return gda_init(ctl, queue, wave, 0);
+	return gde_init(ctl, queue, wave, 0);
 }
 
-v4u GDA_FN(gda_init_ordered)(ctl_t ctl, uint32_t queue, uint32_t wave)
+v4u GDE_FN(gde_init_ordered)(ctl_t ctl, uint32_t queue, uint32_t wave)
 {
-	return gda_init(ctl, queue, wave, 1);
+	return gde_init(ctl, queue, wave, 1);
 }
 
 /*
@@ -1424,7 +1424,7 @@ v4u GDA_FN(gda_init_ordered)(ctl_t ctl, uint32_t queue, uint32_t wave)
  * first.  Wave 0 moves the epoch on past the last round's passes, and empties
  * the gate's tables when it runs out, before any wave's gate.
  */
-static INLINE void gda_rank(struct gda *g, uint32_t wave, uint32_t mine,
+static INLINE void gde_rank(struct gde *g, uint32_t wave, uint32_t mine,
 			    uint32_t *rank)
 {
 	uint64_t have = lanes_below(mine);
@@ -1443,7 +1443,7 @@ static INLINE void gda_rank(struct gda *g, uint32_t wave, uint32_t mine,
 	*rank = (have >> lane_id()) & 1 ? 0 : KNOD_BLOB_RANK_NONE;
 }
 
-static INLINE void gda_sync_dbg(struct gda *g, uint64_t off, uint32_t pos,
+static INLINE void gde_sync_dbg(struct gde *g, uint64_t off, uint32_t pos,
 				uint32_t entry, uint32_t kind)
 {
 	uint32_t l = __builtin_ctzll(off);
@@ -1470,11 +1470,11 @@ static INLINE void gda_sync_dbg(struct gda *g, uint64_t off, uint32_t pos,
  * queues, the page's address, the lane's xdp_md, then which lanes have one,
  * the parameter block, and the state back.
  */
-static INLINE v16u gda_round_begin(ctl_t ctl, uint32_t queue, uint32_t wave,
+static INLINE v16u gde_round_begin(ctl_t ctl, uint32_t queue, uint32_t wave,
 				   uint32_t s, uint32_t pk_lo, uint32_t pk_hi,
 				   int ordered)
 {
-	struct gda g = { .s = s, .packets = (uint64_t)pk_hi << 32 | pk_lo };
+	struct gde g = { .s = s, .packets = (uint64_t)pk_hi << 32 | pk_lo };
 	uint32_t pos, run, n, full, i, waves, idle, len, page, off, idx;
 	uint32_t rank = 0, kind, htx;
 	uint64_t mine, page_base, param, ctx, bad;
@@ -1482,12 +1482,12 @@ static INLINE v16u gda_round_begin(ctl_t ctl, uint32_t queue, uint32_t wave,
 	v16u r;
 
 	ctl = (ctl_t)uniform64((uint64_t)ctl);
-	gda_load(&g, ctl, uniform32(queue), uniform32(wave));
+	gde_load(&g, ctl, uniform32(queue), uniform32(wave));
 	waves = GL(&g, WAVES);
 
 	for (;;) {
 		if (!g.wave) {
-			gda_park_or_stop(&g);
+			gde_park_or_stop(&g);
 			SET(&g, WAKE, get32(&ctl->pass_wake));
 		}
 		barrier();
@@ -1502,7 +1502,7 @@ static INLINE v16u gda_round_begin(ctl_t ctl, uint32_t queue, uint32_t wave,
 			g.meet->n[g.wave] = run;
 		htx = 0;
 		if (!g.wave) {
-			htx = gda_htx_pending(&g);
+			htx = gde_htx_pending(&g);
 			if (!lane_id())
 				g.meet->htx = htx;
 		}
@@ -1519,7 +1519,7 @@ static INLINE v16u gda_round_begin(ctl_t ctl, uint32_t queue, uint32_t wave,
 		n = 0;
 		mine = 0;
 		full = 1;
-		for (i = 0; i < KNOD_PERSIST_GDA_WAVES_MAX; i++) {
+		for (i = 0; i < KNOD_PERSIST_GDE_WAVES_MAX; i++) {
 			uint32_t r = i < waves ? g.meet->n[i] * full : 0;
 
 			n += r;
@@ -1535,7 +1535,7 @@ static INLINE v16u gda_round_begin(ctl_t ctl, uint32_t queue, uint32_t wave,
 
 		if (!g.wave && GL(&g, SQ_PC) != GL(&g, SQ_CC)) {
 			nic_tx_reap(&g, GL(&g, SQ_PC));
-			gda_rq_release(&g);
+			gde_rq_release(&g);
 		}
 		/* A queue the host sends on looks for its frames often. */
 		idle = GL(&g, IDLE_ROUNDS);
@@ -1557,16 +1557,16 @@ static INLINE v16u gda_round_begin(ctl_t ctl, uint32_t queue, uint32_t wave,
 	bad = nic_rx_read(&g, &rx, pos, &len, &page, &kind) &
 	      lanes_below(mine);
 	if (ordered)
-		gda_rank(&g, wave, mine, &rank);
+		gde_rank(&g, wave, mine, &rank);
 	if (bad)
-		gda_sync_dbg(&g, bad, pos, page, kind);
+		gde_sync_dbg(&g, bad, pos, page, kind);
 	page &= GL(&g, RQ_SIZE) - 1;
 
 	/* page base = rx_base + (page << page_shift); data past the headroom
 	 * and the page's stagger.
 	 */
 	page_base = GL64(&g, RX_BASE) + ((uint64_t)page << GL(&g, PAGE_SHIFT));
-	off = gda_page_off(&g, page >> nic_rq_bufs_log(&g));
+	off = gde_page_off(&g, page >> nic_rq_bufs_log(&g));
 	idx = g.queue * waves * 64 + 64 * g.wave + lane_id();
 	param = GL64(&g, PARAM);
 	ctx = param + KNOD_BLOB_PARAM_SUB + (uint64_t)idx * KNOD_BLOB_SUB_SIZE;
@@ -1593,22 +1593,22 @@ static INLINE v16u gda_round_begin(ctl_t ctl, uint32_t queue, uint32_t wave,
 	return r;
 }
 
-v16u GDA_FN(gda_round_begin)(ctl_t ctl, uint32_t queue, uint32_t wave,
+v16u GDE_FN(gde_round_begin)(ctl_t ctl, uint32_t queue, uint32_t wave,
 			      uint32_t s, uint32_t pk_lo, uint32_t pk_hi)
 {
-	uint32_t t0 = gda_prof_t0();
-	v16u r = gda_round_begin(ctl, queue, wave, s, pk_lo, pk_hi, 0);
+	uint32_t t0 = gde_prof_t0();
+	v16u r = gde_round_begin(ctl, queue, wave, s, pk_lo, pk_hi, 0);
 
 	ctl = (ctl_t)uniform64((uint64_t)ctl);
-	gda_prof(ctl->gda[uniform32(queue)].regress_dbg, GDA_PROF_BEGIN, t0);
+	gde_prof(ctl->gde[uniform32(queue)].regress_dbg, GDE_PROF_BEGIN, t0);
 	return r;
 }
 
-v16u GDA_FN(gda_round_begin_ordered)(ctl_t ctl, uint32_t queue,
+v16u GDE_FN(gde_round_begin_ordered)(ctl_t ctl, uint32_t queue,
 				      uint32_t wave, uint32_t s,
 				      uint32_t pk_lo, uint32_t pk_hi)
 {
-	return gda_round_begin(ctl, queue, wave, s, pk_lo, pk_hi, 1);
+	return gde_round_begin(ctl, queue, wave, s, pk_lo, pk_hi, 1);
 }
 
 /*
@@ -1617,10 +1617,10 @@ v16u GDA_FN(gda_round_begin_ordered)(ctl_t ctl, uint32_t queue,
  * write, which every wave knows once past the gate's barrier; else every wave
  * has counted its own once all are here.
  */
-v2u GDA_FN(gda_parked)(ctl_t ctl, uint32_t queue, uint32_t wave, uint32_t s,
+v2u GDE_FN(gde_parked)(ctl_t ctl, uint32_t queue, uint32_t wave, uint32_t s,
 		       uint32_t flags, uint32_t pass)
 {
-	LDS struct gda_meet *meet = meet_at(__builtin_amdgcn_readlane(s, GL_LDS));
+	LDS struct gde_meet *meet = meet_at(__builtin_amdgcn_readlane(s, GL_LDS));
 	uint32_t p = uniform32(pass) & 1;
 	v2u r;
 
@@ -1636,7 +1636,7 @@ v2u GDA_FN(gda_parked)(ctl_t ctl, uint32_t queue, uint32_t wave, uint32_t s,
 /* Fold each wave's XDP_TX into the SQ's room, in wave order, so the WQEs
  * follow the packets' order on the RQ.
  */
-struct gda_share {
+struct gde_share {
 	uint32_t asked;		/* XDP_TX all waves asked for */
 	uint32_t given;		/* WQEs all waves got */
 	uint32_t base;		/* this wave's first, from the round's */
@@ -1644,12 +1644,12 @@ struct gda_share {
 	uint32_t last;		/* the last wave with one */
 };
 
-static INLINE struct gda_share gda_share(struct gda *g, uint32_t left)
+static INLINE struct gde_share gde_share(struct gde *g, uint32_t left)
 {
-	struct gda_share x = { 0 };
+	struct gde_share x = { 0 };
 	uint32_t i, k;
 
-	for (i = 0; i < KNOD_PERSIST_GDA_WAVES_MAX; i++) {
+	for (i = 0; i < KNOD_PERSIST_GDE_WAVES_MAX; i++) {
 		k = i < GL(g, WAVES) ? g->meet->k[i] : 0;
 		x.asked += k;
 		k = k < left ? k : left;
@@ -1666,38 +1666,38 @@ static INLINE struct gda_share gda_share(struct gda *g, uint32_t left)
 }
 
 /*
- * After the program and a feature's claim (src/gda_engine.inc): the round's
- * PASS slots, worked out here for gda_round_end() as well, and each packet
- * the feature claimed - @kind, a KNOD_PERSIST_GDA_JOB_* - out as a job in
+ * After the program and a feature's claim (src/gde_engine.inc): the round's
+ * PASS slots, worked out here for gde_round_end() as well, and each packet
+ * the feature claimed - @kind, a KNOD_PERSIST_GDE_JOB_* - out as a job in
  * the queue's table for the pool to put in its slot; then the round waits
  * for the last.  A slot is a PASS packet's place among all the round's, so
  * the host gets them in the order they came, claimed or not.  Each lane's
- * meta: the job's KNOD_PERSIST_PASS_IPSEC* bits and GDA_PASS_STAGED, for
- * gda_round_end() to write the entry of and copy nothing.  A packet
+ * meta: the job's KNOD_PERSIST_PASS_IPSEC* bits and GDE_PASS_STAGED, for
+ * gde_round_end() to write the entry of and copy nothing.  A packet
  * unclaimed - or too near its page's end for the pool's copy, which reads
- * a little past it - gda_round_end() copies as it is.
+ * a little past it - gde_round_end() copies as it is.
  */
-v4u GDA_FN(gda_claimed)(ctl_t ctl, uint32_t queue, uint32_t wave, uint32_t s,
+v4u GDE_FN(gde_claimed)(ctl_t ctl, uint32_t queue, uint32_t wave, uint32_t s,
 			uint32_t pk_lo, uint32_t pk_hi, uint32_t verdict,
 			uint32_t page, uint32_t off, uint32_t len, uint32_t lo,
 			uint32_t hi, uint32_t kind)
 {
-	struct gda g = { .s = s, .packets = (uint64_t)pk_hi << 32 | pk_lo };
+	struct gde g = { .s = s, .packets = (uint64_t)pk_hi << 32 | pk_lo };
 	uint64_t live = (uint64_t)uniform32(hi) << 32 | uniform32(lo);
-	uint32_t t0 = gda_prof_t0(), ppc, pcc, room, pbase = 0, jbase = 0;
+	uint32_t t0 = gde_prof_t0(), ppc, pcc, room, pbase = 0, jbase = 0;
 	uint32_t jtotal = 0, from, slot, j, i, p, meta = 0, tj;
-	GLOBAL struct knod_persistent_gda_job *jb;
+	GLOBAL struct knod_persistent_gde_job *jb;
 	GLOBAL uint64_t *st;
 	uint64_t pass, mine;
 	uint64_t gen;
 	jobs_t jt;
 
 	ctl = (ctl_t)uniform64((uint64_t)ctl);
-	gda_load(&g, ctl, uniform32(queue), uniform32(wave));
+	gde_load(&g, ctl, uniform32(queue), uniform32(wave));
 	jt = (jobs_t)uniform64(get64(&g.entry->jobs));
 	pass = ballot(((live >> lane_id()) & 1) && verdict == XDP_PASS);
 
-	/* The PASS slots, as gda_round_end() would have them. */
+	/* The PASS slots, as gde_round_end() would have them. */
 	if (!lane_id())
 		g.meet->p[g.wave] = __builtin_popcountll(pass);
 	if (!g.wave) {
@@ -1726,7 +1726,7 @@ v4u GDA_FN(gda_claimed)(ctl_t ctl, uint32_t queue, uint32_t wave, uint32_t s,
 	if (!lane_id())
 		g.meet->c[g.wave] = __builtin_popcountll(mine);
 	barrier();
-	for (i = 0; i < KNOD_PERSIST_GDA_WAVES_MAX; i++) {
+	for (i = 0; i < KNOD_PERSIST_GDE_WAVES_MAX; i++) {
 		p = i < GL(&g, WAVES) ? g.meet->c[i] : 0;
 		jtotal += p;
 		if (i < g.wave)
@@ -1734,7 +1734,7 @@ v4u GDA_FN(gda_claimed)(ctl_t ctl, uint32_t queue, uint32_t wave, uint32_t s,
 	}
 	if (!jtotal)
 		goto out;
-	tj = gda_prof_t0();
+	tj = gde_prof_t0();
 	j = jbase + rank(mine);
 	if ((mine >> lane_id()) & 1) {
 		jb = &jt->job[j];
@@ -1762,23 +1762,23 @@ v4u GDA_FN(gda_claimed)(ctl_t ctl, uint32_t queue, uint32_t wave, uint32_t s,
 					__MEMORY_SCOPE_DEVICE);
 	}
 	if (!g.wave)
-		gda_jobs_prof(jt, KNOD_PERSIST_JOBS_PROF_PUT, &tj);
+		gde_jobs_prof(jt, KNOD_PERSIST_JOBS_PROF_PUT, &tj);
 	/* The pool's last ones. */
 	if (!lane_id())
 		while (load((gptr)&jt->done) < jtotal)
 			__builtin_amdgcn_s_sleep(4);
 	__builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
 	if (!g.wave) {
-		gda_jobs_prof(jt, KNOD_PERSIST_JOBS_PROF_WAIT, &tj);
+		gde_jobs_prof(jt, KNOD_PERSIST_JOBS_PROF_WAIT, &tj);
 #ifdef KNOD_IPSEC_PROF
 		if (!lane_id())
 			add((gptr)&jt->prof[KNOD_PERSIST_JOBS_PROF_ROUNDS], 1);
 #endif
 	}
 	if ((mine >> lane_id()) & 1)
-		meta = get32(&jt->job[j].meta) | GDA_PASS_STAGED;
+		meta = get32(&jt->job[j].meta) | GDE_PASS_STAGED;
 out:
-	gda_prof(g.entry->regress_dbg, GDA_PROF_IPSEC, t0);
+	gde_prof(g.entry->regress_dbg, GDE_PROF_IPSEC, t0);
 	return (v4u){ meta, 0, 0, 0 };
 }
 
@@ -1789,21 +1789,21 @@ out:
  *
  * @verdict, @page, @off and @len per lane, of the lanes in @lo:@hi.
  */
-v4u GDA_FN(gda_round_end)(ctl_t ctl, uint32_t queue, uint32_t wave,
+v4u GDE_FN(gde_round_end)(ctl_t ctl, uint32_t queue, uint32_t wave,
 			  uint32_t s, uint32_t pk_lo, uint32_t pk_hi, uint32_t verdict,
 		      uint32_t page, uint32_t off, uint32_t len, uint32_t lo,
 		      uint32_t hi, uint32_t meta)
 {
-	struct gda g = { .s = s, .packets = (uint64_t)pk_hi << 32 | pk_lo };
+	struct gde g = { .s = s, .packets = (uint64_t)pk_hi << 32 | pk_lo };
 	uint64_t live = (uint64_t)uniform32(hi) << 32 | uniform32(lo);
 	uint32_t pc, cc, left, ppc, pbase = 0, ptotal = 0, i, p, n, pos;
-	uint32_t room, pcc, slot, planned, csum, t0 = gda_prof_t0();
+	uint32_t room, pcc, slot, planned, csum, t0 = gde_prof_t0();
 	int in = (live >> lane_id()) & 1;
 	uint64_t tx, pass, copy;
-	struct gda_share x;
+	struct gde_share x;
 
 	ctl = (ctl_t)uniform64((uint64_t)ctl);
-	gda_load(&g, ctl, uniform32(queue), uniform32(wave));
+	gde_load(&g, ctl, uniform32(queue), uniform32(wave));
 	n = GL(&g, N);
 	/* A stage before this one may have worked out the PASS slots, and put
 	 * its packets in theirs: the same slots, so not again.
@@ -1859,14 +1859,14 @@ v4u GDA_FN(gda_round_end)(ctl_t ctl, uint32_t queue, uint32_t wave,
 	ppc = g.meet->pass_pc;
 	room = g.meet->pass_room;
 	ptotal = 0;
-	for (i = 0; i < KNOD_PERSIST_GDA_WAVES_MAX; i++) {
+	for (i = 0; i < KNOD_PERSIST_GDE_WAVES_MAX; i++) {
 		p = i < GL(&g, WAVES) ? g.meet->p[i] : 0;
 		ptotal += p;
 		if (i < g.wave)
 			pbase += p;
 	}
 	left = GL(&g, SQ_MASK) + 1 - NIC_SQ_SPARE - (pc - cc);
-	x = gda_share(&g, nic_tx_fits(&g, left));
+	x = gde_share(&g, nic_tx_fits(&g, left));
 
 	/* Each WQE says which RQ position its packet came in on, so that
 	 * whatever WQE the NIC's completions stop at, the RQ is held from the
@@ -1886,7 +1886,7 @@ v4u GDA_FN(gda_round_end)(ctl_t ctl, uint32_t queue, uint32_t wave,
 	 */
 	slot = (ppc + pbase + rank(pass)) & GL(&g, PASS_MASK);
 	copy = ballot(((pass >> lane_id()) & 1) && pbase + rank(pass) < room &&
-		      !(meta & GDA_PASS_STAGED));
+		      !(meta & GDE_PASS_STAGED));
 	while (copy) {
 		uint32_t l = __builtin_ctzll(copy), from, to;
 		GLOBAL uint8_t *src, *dst;
@@ -1901,23 +1901,23 @@ v4u GDA_FN(gda_round_end)(ctl_t ctl, uint32_t queue, uint32_t wave,
 		dst = (GLOBAL uint8_t *)GL64(&g, PASS_STAGE) +
 		      ((uint64_t)__builtin_amdgcn_readlane(slot, l) <<
 		       GL(&g, PAGE_SHIFT)) + from;
-		gda_copy(dst, src, to - from);
+		gde_copy(dst, src, to - from);
 	}
 	csum = pass ? nic_rx_csum(&g, pos) : 0;
 	if (((pass >> lane_id()) & 1) && pbase + rank(pass) < room)
 		put64((GLOBAL uint64_t *)GL64(&g, PASS_RING) + slot,
 		      (uint64_t)(off | len << 16) << 32 | csum |
-		      (meta & ~GDA_PASS_STAGED));
+		      (meta & ~GDE_PASS_STAGED));
 	nic_rx_retire(&g, pos);
 
 	/* The host's frames for after the round, as many as the SQ has room
 	 * for past the round's own.
 	 */
 	if (!g.wave) {
-		struct gda_htx h = { 0 };
+		struct gde_htx h = { 0 };
 
-		if (gda_htx_room(&g))
-			gda_htx_take(&g, &h, gda_htx_room(&g) -
+		if (gde_htx_room(&g))
+			gde_htx_take(&g, &h, gde_htx_room(&g) -
 				     nic_tx_used(&g, pc, x.given));
 		if (!lane_id()) {
 			g.meet->htx_n = h.n;
@@ -1970,55 +1970,55 @@ v4u GDA_FN(gda_round_end)(ctl_t ctl, uint32_t queue, uint32_t wave,
 	 */
 	SET(&g, CI, GL(&g, CI) + n);
 	if (!g.wave) {
-		gda_rq_release(&g);
+		gde_rq_release(&g);
 		g.packets += n;
 		SET64(&g, ROUNDS, GL64(&g, ROUNDS) + 1);
-		gda_save(&g);
+		gde_save(&g);
 		/* Every wave read it at the top, before two barriers. */
 		if (planned && !lane_id())
 			g.meet->planned = 0;
 	}
-	gda_prof(g.entry->regress_dbg, GDA_PROF_END, t0);
+	gde_prof(g.entry->regress_dbg, GDE_PROF_END, t0);
 #ifdef KNOD_IPSEC_PROF
 	if (!lane_id())
-		add((gptr)&g.entry->regress_dbg[GDA_PROF_END_CALLS], 1);
+		add((gptr)&g.entry->regress_dbg[GDE_PROF_END_CALLS], 1);
 #endif
 	return (v4u){ g.s, g.packets, g.packets >> 32, 0 };
 }
 
 /*
- * After gda_round_end(): the round's host frames the host left for the
+ * After gde_round_end(): the round's host frames the host left for the
  * pool - ESP, to seal where they are - out as jobs in the queue's table,
  * wave 0's to put out and wait on, and those that may go marked in LDS for
- * gda_host_tx(), which sees to the rest.  None while there is no pool: the
+ * gde_host_tx(), which sees to the rest.  None while there is no pool: the
  * host sends no ESP then.
  */
-v4u GDA_FN(gda_host_seal)(ctl_t ctl, uint32_t queue, uint32_t wave,
+v4u GDE_FN(gde_host_seal)(ctl_t ctl, uint32_t queue, uint32_t wave,
 			  uint32_t s, uint32_t pk_lo, uint32_t pk_hi)
 {
-	struct gda g = { .s = s, .packets = (uint64_t)pk_hi << 32 | pk_lo };
+	struct gde g = { .s = s, .packets = (uint64_t)pk_hi << 32 | pk_lo };
 	uint32_t n, lane = lane_id(), j, total;
-	GLOBAL struct knod_persistent_gda_job *jb;
+	GLOBAL struct knod_persistent_gde_job *jb;
 	uint64_t e = 0, x = 0, esp, go;
 	GLOBAL uint64_t *st;
-	struct gda_htx h;
+	struct gde_htx h;
 	GLOBAL uint8_t *fr;
 	jobs_t jt;
 
 	if (uniform32(wave))
 		goto out;
 	ctl = (ctl_t)uniform64((uint64_t)ctl);
-	gda_load(&g, ctl, uniform32(queue), 0);
+	gde_load(&g, ctl, uniform32(queue), 0);
 	n = uniform32(g.meet->htx_n);
 	if (!n)
 		goto out;
 	jt = (jobs_t)uniform64(get64(&g.entry->jobs));
 	if (!jt)
 		goto out;
-	gda_htx_take(&g, &h, n);
+	gde_htx_take(&g, &h, n);
 	if (lane < n) {
-		e = gda_htx_entry(&h, lane);
-		x = gda_htx_entry2(&h, lane);
+		e = gde_htx_entry(&h, lane);
+		x = gde_htx_entry2(&h, lane);
 	}
 	esp = ballot(lane < n && (e & KNOD_PERSIST_HTX_ESP));
 	total = __builtin_popcountll(esp);
@@ -2034,7 +2034,7 @@ v4u GDA_FN(gda_host_seal)(ctl_t ctl, uint32_t queue, uint32_t wave,
 		put64(&jb->dst, x);
 		put32(&jb->offlen, (uint32_t)e);
 		put32(&jb->copy, e >> 32);
-		put32(&jb->kind, KNOD_PERSIST_GDA_JOB_SEAL);
+		put32(&jb->kind, KNOD_PERSIST_GDE_JOB_SEAL);
 	}
 	stores_out();
 	/* The jobs, then done, out before the word that hands them out. */
@@ -2069,17 +2069,17 @@ out:
  * their pool pages unless the kernel's SDMA put them there.  Whether each
  * may go, in LDS.  How many frames there are.
  */
-static INLINE uint32_t gda_htx_work(struct gda *g)
+static INLINE uint32_t gde_htx_work(struct gde *g)
 {
 	uint32_t n = uniform32(g->meet->htx_n), k;
 	GLOBAL const uint8_t *src;
-	struct gda_htx h;
+	struct gde_htx h;
 	GLOBAL uint8_t *dst;
 	uint64_t e;
 
 	if (!n)
 		return 0;
-	gda_htx_take(g, &h, n);
+	gde_htx_take(g, &h, n);
 	for (;;) {
 		k = 0;
 		if (!lane_id())
@@ -2088,12 +2088,12 @@ static INLINE uint32_t gda_htx_work(struct gda *g)
 		k = __builtin_amdgcn_readfirstlane(k);
 		if (k >= n)
 			break;
-		e = gda_htx_frame(g, &h, k, &src, &dst);
-		/* gda_host_seal()'s, or none to send with no pool. */
+		e = gde_htx_frame(g, &h, k, &src, &dst);
+		/* gde_host_seal()'s, or none to send with no pool. */
 		if (e & KNOD_PERSIST_HTX_ESP)
 			continue;
 		if (!(e & KNOD_PERSIST_HTX_INPLACE))
-			gda_copy(dst, src, (KNOD_PERSIST_HTX_LEN(e) + 15) & ~15u);
+			gde_copy(dst, src, (KNOD_PERSIST_HTX_LEN(e) + 15) & ~15u);
 		if (!lane_id())
 			__atomic_fetch_or(&g->meet->htx_ok[k / 32], 1u << (k & 31),
 					  __ATOMIC_RELAXED);
@@ -2103,35 +2103,35 @@ static INLINE uint32_t gda_htx_work(struct gda *g)
 }
 
 /*
- * After gda_host_seal(), the rest of the host's frames, then wave 0 posts
+ * After gde_host_seal(), the rest of the host's frames, then wave 0 posts
  * every one that may go.  They hold no RQ entry, so their
  * WQEs say where the CQ stands.  A frame that could not be sealed is
  * skipped, its slot freed all the same.
  */
-v4u GDA_FN(gda_host_tx)(ctl_t ctl, uint32_t queue, uint32_t wave,
+v4u GDE_FN(gde_host_tx)(ctl_t ctl, uint32_t queue, uint32_t wave,
 			uint32_t s, uint32_t pk_lo, uint32_t pk_hi)
 {
-	struct gda g = { .s = s, .packets = (uint64_t)pk_hi << 32 | pk_lo };
+	struct gde g = { .s = s, .packets = (uint64_t)pk_hi << 32 | pk_lo };
 	uint32_t n, len = 0, page, pc, sent;
-	struct gda_htx h;
+	struct gde_htx h;
 	uint64_t go;
 
 	ctl = (ctl_t)uniform64((uint64_t)ctl);
-	gda_load(&g, ctl, uniform32(queue), uniform32(wave));
-	n = gda_htx_work(&g);
+	gde_load(&g, ctl, uniform32(queue), uniform32(wave));
+	n = gde_htx_work(&g);
 	if (!n)
 		goto out;
 	barrier();
 	if (g.wave)
 		goto out;
 
-	gda_htx_take(&g, &h, n);
+	gde_htx_take(&g, &h, n);
 	go = (uint64_t)uniform32(g.meet->htx_ok[1]) << 32 |
 	     uniform32(g.meet->htx_ok[0]);
 	pc = GL(&g, SQ_PC);
 	sent = __builtin_popcountll(go);
 	if (lane_id() < n)
-		len = KNOD_PERSIST_HTX_LEN(gda_htx_entry(&h, lane_id()));
+		len = KNOD_PERSIST_HTX_LEN(gde_htx_entry(&h, lane_id()));
 	page = h.pool + ((h.cc + lane_id()) & h.pmask);
 	if ((go >> lane_id()) & 1) {
 		nic_tx_post(&g, pc + rank(go), page, 0, len,
@@ -2154,7 +2154,7 @@ v4u GDA_FN(gda_host_tx)(ctl_t ctl, uint32_t queue, uint32_t wave,
 		SET(&g, SQ_PC, pc);
 		nic_tx_ring(&g, pc);
 	}
-	gda_save(&g);
+	gde_save(&g);
 out:
 	return (v4u){ g.s, g.packets, g.packets >> 32, 0 };
 }

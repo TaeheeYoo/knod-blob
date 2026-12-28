@@ -1,28 +1,28 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// The kernel every GDA shader starts in, around the engine in csrc/: gda_init()
-// once, then every round gda_round_begin(), the program, a feature's claim
-// and gda_claimed() if the host put a claim in the control block,
-// gda_round_end(), gda_host_seal() and gda_host_tx().
+// The kernel every GDE shader starts in, around the engine in csrc/: gde_init()
+// once, then every round gde_round_begin(), the program, a feature's claim
+// and gde_claimed() if the host put a claim in the control block,
+// gde_round_end(), gde_host_seal() and gde_host_tx().
 // The program goes right after it, and the call's offset to it is
 // <engine>_call's to patch.
 //
-// A macro, for one engine per NIC format and kind: GDA_ENGINE starts one on
-// the functions of csrc/gda_<nic>.c, the bodies of those go after it, and
-// GDA_ENGINE_END ends it where the program goes.  An ordered engine runs the
-// program once per rank of a flow's packets (gda_rank()).
+// A macro, for one engine per NIC format and kind: GDE_ENGINE starts one on
+// the functions of csrc/gde_<nic>.c, the bodies of those go after it, and
+// GDE_ENGINE_END ends it where the program goes.  An ordered engine runs the
+// program once per rank of a flow's packets (gde_rank()).
 //
 // Between calls this keeps the control block, the queue and the wave in
 // KNOD_BLOB_ENGINE_SREG, which a program leaves alone and the functions keep,
 // and the engine's state in v[GS:GS+2], which neither reaches.
 
-#ifndef KNOD_GDA_ENGINE_INC
-#define KNOD_GDA_ENGINE_INC
+#ifndef KNOD_GDE_ENGINE_INC
+#define KNOD_GDE_ENGINE_INC
 
 #include "common.inc"
 #include <linux/knod_persistent.h>
 
-#define GS		KNOD_BLOB_PRO_GDA_VREG
+#define GS		KNOD_BLOB_PRO_GDE_VREG
 #define RANK		KNOD_BLOB_PRO_RANK_VREG	// each packet's, and flags
 #define PASS		KNOD_BLOB_PRO_PASS_SREG	// the pass being run
 #define PARKED		(PASS + 1)		// the lanes it held back
@@ -52,7 +52,7 @@
 	s_swappc_b64 s[30:31], s[GT:GT+1]
 .endm
 
-// gda_round_end()'s arguments past the first three: the state, the verdicts
+// gde_round_end()'s arguments past the first three: the state, the verdicts
 // and where the packets are now, for a program may have moved their start or
 // end.
 .macro	ROUND_END_ARGS
@@ -70,7 +70,7 @@
 
 // @engine is the symbol, @nic the functions' suffix, @ordered 1 for an
 // ordered engine.
-.macro GDA_ENGINE engine, nic, ordered
+.macro GDE_ENGINE engine, nic, ordered
 	.text
 	.globl \engine
 	.p2align 2
@@ -103,22 +103,22 @@
 	s_mov_b64 s[E_CTL:E_CTL+1], s[8:9]
 
 .if \ordered
-	ENGINE_CALL gda_init_ordered_\nic
+	ENGINE_CALL gde_init_ordered_\nic
 .else
-	ENGINE_CALL gda_init_\nic
+	ENGINE_CALL gde_init_\nic
 .endif
 	v_mov_b32 v[GS], v0
 	v_mov_b32 v[GS+1], v1
 	v_mov_b32 v[GS+2], v2
 
-.Lgda_round_\engine:
+.Lgde_round_\engine:
 	v_mov_b32 v4, v[GS]
 	v_mov_b32 v5, v[GS+1]
 	v_mov_b32 v6, v[GS+2]
 	.if \ordered
-	ENGINE_CALL gda_round_begin_ordered_\nic
+	ENGINE_CALL gde_round_begin_ordered_\nic
 .else
-	ENGINE_CALL gda_round_begin_\nic
+	ENGINE_CALL gde_round_begin_\nic
 .endif
 	v_mov_b32 v[GS], v13
 	v_mov_b32 v[GS+1], v14
@@ -157,8 +157,8 @@
 	// The first pass is every lane's; the program parks the ones that
 	// wait for their flow.
 	s_mov_b32 s[PASS], 0
-	s_branch .Lgda_call_\engine
-.Lgda_pass_\engine:
+	s_branch .Lgde_call_\engine
+.Lgde_pass_\engine:
 	// Then the parked lanes, where the program resumes them, a pass at a
 	// time while it parks any; the others keep what their pass left in
 	// their registers.  Every wave runs every pass, with lanes or none, to
@@ -176,16 +176,16 @@
 	s_lshl_b32 s[GT], s[E_WAVE], 6
 	v_add_nc_u32 v[KNOD_BLOB_PRO_LOCAL_IDX_VREG], s[GT], \
 		  v[KNOD_BLOB_PRO_LOCAL_IDX_VREG]
-.Lgda_call_\engine:
+.Lgde_call_\engine:
 .endif
 	s_mov_b64 s[DONE_MASK:DONE_MASK+1], 0
 	// A wave with none still runs it, with no lanes, to meet the others
-	// at gda_round_end()'s barriers.
+	// at gde_round_end()'s barriers.
 	s_mov_b64 exec, s[INITIAL_EXEC:INITIAL_EXEC+1]
 
 	s_getpc_b64 s[GT:GT+1]
-.Lgda_pc_\engine:
-	s_add_u32 s[GT], s[GT], .Lgda_program_\engine - .Lgda_pc_\engine
+.Lgde_pc_\engine:
+	s_add_u32 s[GT], s[GT], .Lgde_program_\engine - .Lgde_pc_\engine
 	s_addc_u32 s[GT+1], s[GT+1], 0
 	// s32 is still the stack every call gets: the functions keep it.
 	s_swappc_b64 s[RET:RET+1], s[GT:GT+1]
@@ -200,14 +200,14 @@
 	v_mov_b32 v4, v[GS]
 	v_mov_b32 v5, v[RANK]
 	v_mov_b32 v6, s[PASS]
-	ENGINE_CALL gda_parked_\nic
+	ENGINE_CALL gde_parked_\nic
 	v_readfirstlane_b32 s[PARKED], v1
 	s_cmp_eq_u32 s[PARKED], 0
-	s_cbranch_scc1 .Lgda_passed_\engine
+	s_cbranch_scc1 .Lgde_passed_\engine
 	s_add_u32 s[PASS], s[PASS], 1
-	s_branch .Lgda_pass_\engine
-.Lgda_passed_\engine:
-	// Every lane with a packet, for gda_round_end().
+	s_branch .Lgde_pass_\engine
+.Lgde_passed_\engine:
+	// Every lane with a packet, for gde_round_end().
 	s_mov_b64 exec, -1
 	v_and_b32 v0, KNOD_BLOB_RANK_MASK, v[RANK]
 	s_mov_b32 s[GT], KNOD_BLOB_RANK_NONE
@@ -217,15 +217,15 @@
 
 	// A feature's claim on each lane's packet, where the control block
 	// has one: v0 the verdict, v[1:2] where the packet starts, v3 its
-	// length, back the job for the pool, if any.  gda_claimed() puts
+	// length, back the job for the pool, if any.  gde_claimed() puts
 	// those out and waits for them; v13 is each lane's meta for
-	// gda_round_end(), zero for a lane with none.
+	// gde_round_end(), zero for a lane with none.
 	s_load_dwordx2 s[GT:GT+1], s[E_CTL:E_CTL+1], KNOD_PERSIST_CTL_CLAIM_OFF
 	s_mov_b64 exec, -1
 	v_mov_b32 v13, 0
 	WAIT_LGKM
 	s_cmp_lg_u64 s[GT:GT+1], 0
-	s_cbranch_scc0 .Lgda_unclaimed_\engine
+	s_cbranch_scc0 .Lgde_unclaimed_\engine
 	s_mov_b64 exec, s[INITIAL_EXEC:INITIAL_EXEC+1]
 	v_mov_b32 v0, v[BPF_R0]
 	v_mov_b32 v1, v[DATA]
@@ -235,35 +235,35 @@
 	s_swappc_b64 s[30:31], s[GT:GT+1]
 	v_mov_b32 v13, v0
 	ROUND_END_ARGS
-	ENGINE_CALL gda_claimed_\nic
+	ENGINE_CALL gde_claimed_\nic
 	v_mov_b32 v13, v0
-.Lgda_unclaimed_\engine:
+.Lgde_unclaimed_\engine:
 	ROUND_END_ARGS
-	ENGINE_CALL gda_round_end_\nic
+	ENGINE_CALL gde_round_end_\nic
 	s_mov_b64 exec, -1
 	v_mov_b32 v4, v0
 	v_mov_b32 v5, v1
 	v_mov_b32 v6, v2
-	ENGINE_CALL gda_host_seal_\nic
+	ENGINE_CALL gde_host_seal_\nic
 	s_mov_b64 exec, -1
 	v_mov_b32 v4, v0
 	v_mov_b32 v5, v1
 	v_mov_b32 v6, v2
-	ENGINE_CALL gda_host_tx_\nic
+	ENGINE_CALL gde_host_tx_\nic
 	v_mov_b32 v[GS], v0
 	v_mov_b32 v[GS+1], v1
 	v_mov_b32 v[GS+2], v2
-	s_branch .Lgda_round_\engine
+	s_branch .Lgde_round_\engine
 .endm
 
-.macro GDA_ENGINE_END engine
-.Lgda_program_\engine:
+.macro GDE_ENGINE_END engine
+.Lgde_program_\engine:
 	.size \engine, . - \engine
 	.globl \engine\()_call
-	.set \engine\()_call, .Lgda_pc_\engine + GETPC_TAIL + 4 - \engine
+	.set \engine\()_call, .Lgde_pc_\engine + GETPC_TAIL + 4 - \engine
 .endm
 
-#define GDA_CAT_(a, b)	a##b
-#define GDA_CAT(a, b)	GDA_CAT_(a, b)
+#define GDE_CAT_(a, b)	a##b
+#define GDE_CAT(a, b)	GDE_CAT_(a, b)
 
 #endif

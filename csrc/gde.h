@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * The GDA engine's common ground: the state it keeps in a VGPR's lanes, where
+ * The GDE engine's common ground: the state it keeps in a VGPR's lanes, where
  * a queue's waves meet in LDS, and the GPU primitives every part uses - the
- * engine in gda_engine.h, the NIC parts in nic_*.h, the ordered engine's in
- * gda_order.c.
+ * engine in gde_engine.h, the NIC parts in nic_*.h, the ordered engine's in
+ * gde_order.c.
  */
-#ifndef KNOD_BLOB_GDA_H
-#define KNOD_BLOB_GDA_H
+#ifndef KNOD_BLOB_GDE_H
+#define KNOD_BLOB_GDE_H
 
 #include <linux/knod_persistent.h>
 #include "map.h"
@@ -28,7 +28,7 @@ typedef uint32_t v4u __attribute__((ext_vector_type(4)));
 typedef uint32_t v16u __attribute__((ext_vector_type(16)));
 
 typedef GLOBAL struct knod_persistent_control *ctl_t;
-typedef GLOBAL struct knod_persistent_gda *entry_t;
+typedef GLOBAL struct knod_persistent_gde *entry_t;
 
 /* The state lanes.  Wave 0's ring state is the one that counts. */
 enum {
@@ -87,22 +87,22 @@ enum {
 _Static_assert(GL_COUNT <= 64, "a lane each");
 
 /* The meeting place in LDS. */
-/* A PASS packet's meta from a stage before gda_round_end(): its bytes are
+/* A PASS packet's meta from a stage before gde_round_end(): its bytes are
  * in its PASS slot already, the rest of it the entry's.
  */
-#define GDA_PASS_STAGED	(1u << 31)
+#define GDE_PASS_STAGED	(1u << 31)
 
 /* The gate's key slots: keys that share one only wait for each other. */
-#define GDA_ORDER_SLOTS		256
-#define GDA_ORDER_NONE		0xffffffffu
+#define GDE_ORDER_SLOTS		256
+#define GDE_ORDER_NONE		0xffffffffu
 /* A pass's epoch, over the 8 bits of a packet's place in the round, from
- * below GDA_ORDER_NONE's down: a round's passes take 256 of them.
+ * below GDE_ORDER_NONE's down: a round's passes take 256 of them.
  */
-#define GDA_ORDER_EPOCH_TOP	0xfffffeu
-_Static_assert(KNOD_PERSIST_GDA_WAVES_MAX * 64 <= 256,
+#define GDE_ORDER_EPOCH_TOP	0xfffffeu
+_Static_assert(KNOD_PERSIST_GDE_WAVES_MAX * 64 <= 256,
 	       "a packet's place in the round under the epoch");
 
-struct gda_meet {
+struct gde_meet {
 	uint32_t cmd;		/* nonzero: stop */
 	uint32_t parked;	/* a crypto pool workgroup's waves parked */
 	uint32_t pass_pc;	/* PASS entries appended before this round */
@@ -114,11 +114,11 @@ struct gda_meet {
 	uint32_t htx_next;	/* ...the next to take, or the IPsec jobs, */
 	uint32_t htx_ok[2];	/* ...and a bit each for those that may go */
 	uint32_t planned;	/* the round's PASS slots worked out already */
-	uint32_t n[KNOD_PERSIST_GDA_WAVES_MAX];	/* each wave's run of CQEs */
-	uint32_t k[KNOD_PERSIST_GDA_WAVES_MAX];	/* ...its XDP_TX count */
-	uint32_t p[KNOD_PERSIST_GDA_WAVES_MAX];	/* ...its XDP_PASS count */
-	uint32_t c[KNOD_PERSIST_GDA_WAVES_MAX];	/* ...its claimed count */
-	uint32_t t[KNOD_PERSIST_GDA_WAVES_MAX];	/* ...its last GL_TITLE, or 0 */
+	uint32_t n[KNOD_PERSIST_GDE_WAVES_MAX];	/* each wave's run of CQEs */
+	uint32_t k[KNOD_PERSIST_GDE_WAVES_MAX];	/* ...its XDP_TX count */
+	uint32_t p[KNOD_PERSIST_GDE_WAVES_MAX];	/* ...its XDP_PASS count */
+	uint32_t c[KNOD_PERSIST_GDE_WAVES_MAX];	/* ...its claimed count */
+	uint32_t t[KNOD_PERSIST_GDE_WAVES_MAX];	/* ...its last GL_TITLE, or 0 */
 	/* The ordered engine's alone, past what the other has: by a pass's
 	 * parity, the packets the gate saw about to write and those it held
 	 * back, which a pass clears the next one's of.  On each of its keys
@@ -130,24 +130,24 @@ struct gda_meet {
 	uint32_t nact[2];
 	uint32_t nparked[2];
 	uint32_t epoch;		/* the round's first pass's */
-	uint32_t any[GDA_ORDER_SLOTS];
-	uint32_t wr[GDA_ORDER_SLOTS];
+	uint32_t any[GDE_ORDER_SLOTS];
+	uint32_t wr[GDE_ORDER_SLOTS];
 };
-_Static_assert(offsetof(struct knod_persistent_control, gda_claim) ==
+_Static_assert(offsetof(struct knod_persistent_control, gde_claim) ==
 	       KNOD_PERSIST_CTL_CLAIM_OFF, "where the engine reads the claim");
-_Static_assert(offsetof(struct gda_meet, nact) <= KNOD_PERSIST_GDA_LDS_BYTES,
+_Static_assert(offsetof(struct gde_meet, nact) <= KNOD_PERSIST_GDE_LDS_BYTES,
 	       "the meeting place");
-_Static_assert(sizeof(struct gda_meet) <= KNOD_PERSIST_GDA_ORDER_LDS_BYTES,
+_Static_assert(sizeof(struct gde_meet) <= KNOD_PERSIST_GDE_ORDER_LDS_BYTES,
 	       "the ordered engine's meeting place");
 
-struct gda {
+struct gde {
 	uint32_t s;		/* the state lanes */
 	uint64_t packets;
 	ctl_t ctl;
 	entry_t entry;
 	uint32_t queue, wave;
 	GLOBAL uint8_t *ring;
-	LDS struct gda_meet *meet;
+	LDS struct gde_meet *meet;
 };
 
 #define GL(g, f)	__builtin_amdgcn_readlane((g)->s, GL_##f)
@@ -246,37 +246,37 @@ static inline uint64_t ballot(int c)
 	return __builtin_amdgcn_ballot_w64(c);
 }
 
-static INLINE void gda_load(struct gda *g, ctl_t ctl, uint32_t queue,
+static INLINE void gde_load(struct gde *g, ctl_t ctl, uint32_t queue,
 			    uint32_t wave)
 {
 	g->ctl = ctl;
-	g->entry = &ctl->gda[queue];
+	g->entry = &ctl->gde[queue];
 	g->queue = queue;
 	g->wave = wave;
 	g->ring = (GLOBAL uint8_t *)GL64(g, RING);
-	g->meet = (LDS struct gda_meet *)(uintptr_t)GL(g, LDS);
+	g->meet = (LDS struct gde_meet *)(uintptr_t)GL(g, LDS);
 }
 
 /* An RX page's address, as the NIC has it, and where in it a packet goes:
  * by the RQ entry it is in, the pages of one all at its offset.
  */
-static INLINE uint64_t gda_page_dma(struct gda *g, uint32_t page)
+static INLINE uint64_t gde_page_dma(struct gde *g, uint32_t page)
 {
 	return ((GLOBAL uint64_t *)GL64(g, RX_DMA))[page];
 }
 
-static INLINE uint32_t gda_page_off(struct gda *g, uint32_t entry)
+static INLINE uint32_t gde_page_off(struct gde *g, uint32_t entry)
 {
 	return GL(g, HEADROOM) + GL(g, STAGGER) * (entry & GL(g, STAGGER_MASK));
 }
 
-static INLINE LDS struct gda_meet *meet_at(uint32_t off)
+static INLINE LDS struct gde_meet *meet_at(uint32_t off)
 {
-	return (LDS struct gda_meet *)(uintptr_t)uniform32(off);
+	return (LDS struct gde_meet *)(uintptr_t)uniform32(off);
 }
 
 /* A pass's counts, empty. */
-static INLINE void order_clear(LDS struct gda_meet *meet, uint32_t parity)
+static INLINE void order_clear(LDS struct gde_meet *meet, uint32_t parity)
 {
 	if (!lane_id()) {
 		meet->nact[parity] = 0;
@@ -285,16 +285,16 @@ static INLINE void order_clear(LDS struct gda_meet *meet, uint32_t parity)
 }
 
 /* The gate's tables empty and the epoch at its top, by one wave's lanes. */
-static INLINE void order_reset(LDS struct gda_meet *meet)
+static INLINE void order_reset(LDS struct gde_meet *meet)
 {
 	uint32_t i;
 
-	for (i = lane_id(); i < GDA_ORDER_SLOTS; i += 64) {
-		meet->any[i] = GDA_ORDER_NONE;
-		meet->wr[i] = GDA_ORDER_NONE;
+	for (i = lane_id(); i < GDE_ORDER_SLOTS; i += 64) {
+		meet->any[i] = GDE_ORDER_NONE;
+		meet->wr[i] = GDE_ORDER_NONE;
 	}
 	if (!lane_id())
-		meet->epoch = GDA_ORDER_EPOCH_TOP;
+		meet->epoch = GDE_ORDER_EPOCH_TOP;
 }
 
 /* The highest @v among @lanes, all lanes together. */
@@ -315,36 +315,36 @@ typedef uint32_t v2u __attribute__((ext_vector_type(2)));
  * queue's regress_dbg, ticks of the GPU's 100 MHz clock, summed by lane 0 of
  * each wave.  /srv/share/bin/ipsec_prof.sh reads them.
  */
-#define GDA_PROF_PKTS		0
-#define GDA_PROF_FETCH		1
-#define GDA_PROF_POLY		2	/* Poly1305, or GHASH and the tag */
-#define GDA_PROF_DECRYPT	3	/* ChaCha20, or AES-CTR */
-#define GDA_PROF_IPSEC		4	/* gda_claimed() whole */
-#define GDA_PROF_END_CALLS	5
-#define GDA_PROF_END		6	/* gda_round_end() whole */
-#define GDA_PROF_BEGIN		7	/* gda_round_begin(), idle too */
+#define GDE_PROF_PKTS		0
+#define GDE_PROF_FETCH		1
+#define GDE_PROF_POLY		2	/* Poly1305, or GHASH and the tag */
+#define GDE_PROF_DECRYPT	3	/* ChaCha20, or AES-CTR */
+#define GDE_PROF_IPSEC		4	/* gde_claimed() whole */
+#define GDE_PROF_END_CALLS	5
+#define GDE_PROF_END		6	/* gde_round_end() whole */
+#define GDE_PROF_BEGIN		7	/* gde_round_begin(), idle too */
 
-static INLINE uint32_t gda_cyc(void)
+static INLINE uint32_t gde_cyc(void)
 {
 	return (uint32_t)__builtin_readsteadycounter();
 }
 
-static INLINE void gda_prof(GLOBAL uint32_t *dbg, int i, uint32_t from)
+static INLINE void gde_prof(GLOBAL uint32_t *dbg, int i, uint32_t from)
 {
 #ifdef KNOD_IPSEC_PROF
 	if (!lane_id())
-		add((gptr)&dbg[i], gda_cyc() - from);
+		add((gptr)&dbg[i], gde_cyc() - from);
 #endif
 }
 
-/* The clock for gda_prof(), read only in a build that keeps the counts. */
-static INLINE uint32_t gda_prof_t0(void)
+/* The clock for gde_prof(), read only in a build that keeps the counts. */
+static INLINE uint32_t gde_prof_t0(void)
 {
 #ifdef KNOD_IPSEC_PROF
-	return gda_cyc();
+	return gde_cyc();
 #else
 	return 0;
 #endif
 }
 
-#endif /* KNOD_BLOB_GDA_H */
+#endif /* KNOD_BLOB_GDE_H */

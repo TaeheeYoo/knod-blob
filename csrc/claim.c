@@ -2,10 +2,10 @@
 /*
  * The features' claims on the packets a program passes: which the crypto
  * pool is to take, and as what.  The engine knows no protocol; it calls the
- * one the host put in the control block (src/gda_engine.inc) and puts out
+ * one the host put in the control block (src/gde_engine.inc) and puts out
  * as jobs the packets it claims.
  */
-#include "gda.h"
+#include "gde.h"
 
 /* Four bytes at any offset: gfx10 drops an unaligned dword address's low
  * bits, so two aligned ones and a shift.
@@ -20,11 +20,11 @@ static INLINE uint32_t claim_ld32u(GLOBAL const uint8_t *p)
 }
 
 /*
- * KNOD_BLOB_GDA_CLAIM_IPSEC: an ESP packet that passed, over IPv4 with no
+ * KNOD_BLOB_GDE_CLAIM_IPSEC: an ESP packet that passed, over IPv4 with no
  * options and not a fragment - the stack puts those back together before
  * it decrypts them - to open.
  */
-uint32_t cfn_gda_claim_ipsec(uint32_t verdict, uint32_t lo, uint32_t hi,
+uint32_t cfn_gde_claim_ipsec(uint32_t verdict, uint32_t lo, uint32_t hi,
 			     uint32_t len)
 {
 	GLOBAL const uint8_t *d =
@@ -39,5 +39,5 @@ uint32_t cfn_gda_claim_ipsec(uint32_t verdict, uint32_t lo, uint32_t hi,
 	if ((type_ihl & 0xffffff) != 0x450008 || (frag_proto & 0xff3f) ||
 	    frag_proto >> 24 != 50)
 		return 0;
-	return KNOD_PERSIST_GDA_JOB_OPEN;
+	return KNOD_PERSIST_GDE_JOB_OPEN;
 }

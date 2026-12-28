@@ -7,7 +7,7 @@
  * of text, a 64-byte block a lane; anything else goes back unsupported, for
  * the host's fallback.
  */
-#include "gda.h"
+#include "gde.h"
 #include "chacha_lds.h"
 #include <linux/knod_crypto.h>
 
@@ -15,7 +15,7 @@
 #define KNOD_CRYPTO_IV		8
 #define KNOD_CRYPTO_TAG		16
 #define KNOD_CRYPTO_LDS_TEXT	(64 * 64)
-/* AAD, IV, text and tag, and the word past them gda_lds32u() reads. */
+/* AAD, IV, text and tag, and the word past them gde_lds32u() reads. */
 _Static_assert(KNOD_CRYPTO_AAD + KNOD_CRYPTO_IV + KNOD_CRYPTO_LDS_TEXT +
 	       KNOD_CRYPTO_TAG + 4 <= KNOD_CRYPTO_LDS_BYTES, "the LDS copy");
 
@@ -30,7 +30,7 @@ static void crypto_time(GLOBAL struct knod_crypto_time *t,
 			GLOBAL uint32_t *field)
 {
 	if (t && !lane_id())
-		put32(field, gda_cyc());
+		put32(field, gde_cyc());
 }
 
 /* Sixteen bytes a lane, a kilobyte a round: the request at most. */
@@ -68,7 +68,7 @@ static uint32_t crypto_do(GLOBAL uint32_t *src,
 	crypto_time(t, &t->fetched);
 	for (i = 0; i < 4; i++)
 		aad[i] = 4 * i < alen ? uniform32(fr[i]) : 0;
-	fail = gda_chacha_aead(fr, (alen + KNOD_CRYPTO_IV) / 4, alen, k->key,
+	fail = gde_chacha_aead(fr, (alen + KNOD_CRYPTO_IV) / 4, alen, k->key,
 			       k->salt, aad, alen, clen, lane,
 			       (GLOBAL uint32_t *)0, seal);
 	crypto_time(t, &t->sealed);
@@ -154,7 +154,7 @@ static void crypto_big_words(GLOBAL const uint32_t *p, const uint32_t aad[4],
 
 /*
  * A request past the LDS copy's reach, sealed or opened where it is in its
- * slots: gda_chacha_aead() over memory instead of LDS.  Whether the tag
+ * slots: gde_chacha_aead() over memory instead of LDS.  Whether the tag
  * failed.
  */
 static uint32_t crypto_big(GLOBAL uint32_t *src,
@@ -205,11 +205,11 @@ static uint32_t crypto_big(GLOBAL uint32_t *src,
 		poly_carry(&h);
 	}
 	cur = r;
-	gda_poly_tree(&h, &cur, GDA_SWIZZLE_XOR(1));
-	gda_poly_tree(&h, &cur, GDA_SWIZZLE_XOR(2));
-	gda_poly_tree(&h, &cur, GDA_SWIZZLE_XOR(4));
-	gda_poly_tree(&h, &cur, GDA_SWIZZLE_XOR(8));
-	gda_poly_tree(&h, &cur, GDA_SWIZZLE_XOR(16));
+	gde_poly_tree(&h, &cur, GDE_SWIZZLE_XOR(1));
+	gde_poly_tree(&h, &cur, GDE_SWIZZLE_XOR(2));
+	gde_poly_tree(&h, &cur, GDE_SWIZZLE_XOR(4));
+	gde_poly_tree(&h, &cur, GDE_SWIZZLE_XOR(8));
+	gde_poly_tree(&h, &cur, GDE_SWIZZLE_XOR(16));
 	for (i = 0; i < 5; i++)
 		q.l[i] = __builtin_amdgcn_readlane(h.l[i], 32);
 	poly_mul(&h, &h, &cur);
@@ -240,7 +240,7 @@ static uint32_t crypto_big(GLOBAL uint32_t *src,
  */
 void cfn_crypto_kernel(args_t a, uint32_t wg, uint32_t lds)
 {
-	uint32_t slot, alen, st, t0 = gda_cyc(), tl;
+	uint32_t slot, alen, st, t0 = gde_cyc(), tl;
 	GLOBAL struct knod_crypto_time *t;
 	struct knod_crypto_args ar;
 	struct knod_crypto_desc d;
@@ -260,7 +260,7 @@ void cfn_crypto_kernel(args_t a, uint32_t wg, uint32_t lds)
 	src = (GLOBAL uint32_t *)(ar.work + (uint64_t)slot * ar.slot_bytes);
 	alen = d.assoclen - KNOD_CRYPTO_IV;
 
-	tl = gda_cyc();
+	tl = gde_cyc();
 	if (t && !lane_id())
 		put32(&t->loaded, tl);
 	st = KNOD_CRYPTO_ST_UNSUPPORTED;
@@ -290,7 +290,7 @@ void cfn_crypto_kernel(args_t a, uint32_t wg, uint32_t lds)
 		      st);
 	if (t && !lane_id()) {
 		put32(&t->start, t0);
-		put32(&t->end, gda_cyc());
+		put32(&t->end, gde_cyc());
 		put32(&t->hw_id, crypto_hw_id());
 	}
 }

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* KNOD_PERSIST_FMT_BNXT_P7's crypto pool: its queues' IPsec jobs. */
-#include "gda.h"
+#include "gde.h"
 #define BNXT_GEN	7
 #include "nic_bnxt.h"
 
-#define GDA_IPSEC
-#define GDA_FN(f)	cfn_##f##_bnxt_p7_ipsec
-#include "gda_engine.h"
+#define GDE_IPSEC
+#define GDE_FN(f)	cfn_##f##_bnxt_p7_ipsec
+#include "gde_engine.h"
