@@ -28,6 +28,8 @@
  *
  * The hooks a nic_*.h has:
  *   NIC_SQ_SPARE	SQ entries kept empty
+ *   NIC_TX_AS_PASS	no SQ to send on: an XDP_TX goes to the host as a PASS
+ *			marked KNOD_PERSIST_PASS_TX (none: 0)
  *   struct nic_rx	what nic_rx_poll() leaves nic_rx_read()
  *   nic_load()		its state lanes, from the queue's entry
  *   nic_rx_post()	post every RQ entry, fresh rings
@@ -48,6 +50,11 @@
 #ifndef GDE_FN
 # error "a gde_<format>.c names the functions"
 #endif
+#ifndef NIC_TX_AS_PASS
+# define NIC_TX_AS_PASS	0
+#endif
+/* A verdict whose packet goes to the host. */
+#define GDE_TO_HOST(v)	((v) == XDP_PASS || (NIC_TX_AS_PASS && (v) == XDP_TX))
 
 /* What outlives the shader, and what the host reads, to the queue's entry. */
 static INLINE void gde_save(struct gde *g)
@@ -1695,7 +1702,7 @@ v4u GDE_FN(gde_claimed)(ctl_t ctl, uint32_t queue, uint32_t wave, uint32_t s,
 	ctl = (ctl_t)uniform64((uint64_t)ctl);
 	gde_load(&g, ctl, uniform32(queue), uniform32(wave));
 	jt = (jobs_t)uniform64(get64(&g.entry->jobs));
-	pass = ballot(((live >> lane_id()) & 1) && verdict == XDP_PASS);
+	pass = ballot(((live >> lane_id()) & 1) && GDE_TO_HOST(verdict));
 
 	/* The PASS slots, as gde_round_end() would have them. */
 	if (!lane_id())
@@ -1815,7 +1822,7 @@ v4u GDE_FN(gde_round_end)(ctl_t ctl, uint32_t queue, uint32_t wave,
 	 * the last look, and says where the SQ and the PASS ring stand.
 	 */
 	tx = GL(&g, SQ_MASK) ? ballot(in && verdict == XDP_TX) : 0;
-	pass = ballot(in && verdict == XDP_PASS);
+	pass = ballot(in && GDE_TO_HOST(verdict));
 	if (!lane_id()) {
 		g.meet->k[g.wave] = __builtin_popcountll(tx);
 		if (!planned)
@@ -1904,6 +1911,8 @@ v4u GDE_FN(gde_round_end)(ctl_t ctl, uint32_t queue, uint32_t wave,
 		gde_copy(dst, src, to - from);
 	}
 	csum = pass ? nic_rx_csum(&g, pos) : 0;
+	if (NIC_TX_AS_PASS && verdict == XDP_TX)
+		csum |= KNOD_PERSIST_PASS_TX;
 	if (((pass >> lane_id()) & 1) && pbase + rank(pass) < room)
 		put64((GLOBAL uint64_t *)GL64(&g, PASS_RING) + slot,
 		      (uint64_t)(off | len << 16) << 32 | csum |

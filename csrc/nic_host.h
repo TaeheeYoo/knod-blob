@@ -14,6 +14,10 @@
 
 #define NIC_SQ_SPARE		0
 #define NIC_TX_INLINE_MAX	0
+/* No SQ: an XDP_TX goes up with the PASS packets, for the host to put through
+ * the pair's other end, which receives it as veth's peer would.
+ */
+#define NIC_TX_AS_PASS		1
 
 static inline void nic_tx_plan(struct gde *g, uint32_t big)
 {
