@@ -1714,7 +1714,8 @@ v4u GDE_FN(gde_claimed)(ctl_t ctl, uint32_t queue, uint32_t wave, uint32_t s,
 		pcc = GL(&g, PASS_CC);
 		if (GL(&g, PASS_MASK) + 1 - (ppc - pcc) < 64 * GL(&g, WAVES))
 			pcc = get32((GLOBAL uint8_t *)GL64(&g, PASS_RING) +
-				    8 * (GL(&g, PASS_MASK) + 1) +
+				    KNOD_PERSIST_PASS_ENTRY *
+				    (GL(&g, PASS_MASK) + 1) +
 				    KNOD_PERSIST_PASS_CC);
 		if (!lane_id()) {
 			g.meet->pass_pc = ppc;
@@ -1848,7 +1849,8 @@ v4u GDE_FN(gde_round_end)(ctl_t ctl, uint32_t queue, uint32_t wave,
 		if (!planned &&
 		    GL(&g, PASS_MASK) + 1 - (ppc - pcc) < 64 * GL(&g, WAVES)) {
 			pcc = get32((GLOBAL uint8_t *)GL64(&g, PASS_RING) +
-				    8 * (GL(&g, PASS_MASK) + 1) +
+				    KNOD_PERSIST_PASS_ENTRY *
+				    (GL(&g, PASS_MASK) + 1) +
 				    KNOD_PERSIST_PASS_CC);
 			SET(&g, PASS_CC, pcc);
 		}
@@ -1921,9 +1923,10 @@ v4u GDE_FN(gde_round_end)(ctl_t ctl, uint32_t queue, uint32_t wave,
 	if (NIC_TX_AS_PASS && verdict == XDP_TX)
 		csum |= KNOD_PERSIST_PASS_TX;
 	if (((pass >> lane_id()) & 1) && pbase + rank(pass) < room)
-		put64((GLOBAL uint64_t *)GL64(&g, PASS_RING) + slot,
-		      (uint64_t)((head + (off & 15)) | len << 16) << 32 | csum |
-		      (meta & ~GDE_PASS_STAGED));
+		put128((GLOBAL uint8_t *)GL64(&g, PASS_RING) +
+		       KNOD_PERSIST_PASS_ENTRY * slot,
+		       (v4u){ csum | (meta & ~GDE_PASS_STAGED),
+			      (head + (off & 15)) | len << 16, 0, 0 });
 	nic_rx_retire(&g, pos);
 
 	/* The host's frames for after the round, as many as the SQ has room
@@ -1958,8 +1961,9 @@ v4u GDE_FN(gde_round_end)(ctl_t ctl, uint32_t queue, uint32_t wave,
 			if (!lane_id()) {
 				put32(&g.entry->pass_pc, ppc);
 				put32((GLOBAL uint32_t *)
-				      ((GLOBAL uint64_t *)GL64(&g, PASS_RING) +
-				       GL(&g, PASS_MASK) + 1), ppc);
+				      ((GLOBAL uint8_t *)GL64(&g, PASS_RING) +
+				       KNOD_PERSIST_PASS_ENTRY *
+				       (GL(&g, PASS_MASK) + 1)), ppc);
 			}
 			/* The host sleeps until PASS entries come: take the
 			 * request, so the other rounds leave it be, and
