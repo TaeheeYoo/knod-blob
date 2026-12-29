@@ -146,6 +146,12 @@ static INLINE uint64_t nic_rx_read(struct gde *g, struct nic_rx *rx,
 /* Completion @pos's checksums, out of its second half: whether the NIC
  * checked the L4 one, the inner one under a tunnel too, and found it good.
  */
+/* A NIC's frames are each one packet. */
+static INLINE uint64_t nic_rx_gso(struct gde *g, uint32_t pos)
+{
+	return 0;
+}
+
 static INLINE uint32_t nic_rx_csum(struct gde *g, uint32_t pos)
 {
 	GLOBAL struct knod_bnxt_rx_cmp_ext *x = (GLOBAL struct knod_bnxt_rx_cmp_ext *)

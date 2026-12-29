@@ -53,6 +53,12 @@
 #ifndef NIC_TX_AS_PASS
 # define NIC_TX_AS_PASS	0
 #endif
+/* Frames bigger than a PASS staging slot: a vknod end's GSO packets, which
+ * go up whole through a staging of their own (none: 0).
+ */
+#ifndef NIC_SUPER
+# define NIC_SUPER	0
+#endif
 /* A verdict whose packet goes to the host. */
 #define GDE_TO_HOST(v)	((v) == XDP_PASS || (NIC_TX_AS_PASS && (v) == XDP_TX))
 
@@ -1703,7 +1709,7 @@ v4u GDE_FN(gde_claimed)(ctl_t ctl, uint32_t queue, uint32_t wave, uint32_t s,
 	gde_load(&g, ctl, uniform32(queue), uniform32(wave));
 	jt = (jobs_t)uniform64(get64(&g.entry->jobs));
 	ps = uniform32(get32(&g.entry->pass_shift));
-	head = uniform32(get32(&g.entry->pass_head));
+	head = KNOD_PERSIST_PASS_HEAD;
 	pass = ballot(((live >> lane_id()) & 1) && GDE_TO_HOST(verdict));
 
 	/* The PASS slots, as gde_round_end() would have them. */
@@ -1809,6 +1815,8 @@ v4u GDE_FN(gde_round_end)(ctl_t ctl, uint32_t queue, uint32_t wave,
 	uint64_t live = (uint64_t)uniform32(hi) << 32 | uniform32(lo);
 	uint32_t pc, cc, left, ppc, pbase = 0, ptotal = 0, i, p, n, pos;
 	uint32_t room, pcc, slot, planned, csum, t0 = gde_prof_t0(), ps, head;
+	uint32_t sbase = 0, stotal = 0, spc = 0, sroom = 0, sidx;
+	uint64_t super = 0;
 	int in = (live >> lane_id()) & 1;
 	uint64_t tx, pass, copy;
 	struct gde_share x;
@@ -1827,10 +1835,19 @@ v4u GDE_FN(gde_round_end)(ctl_t ctl, uint32_t queue, uint32_t wave,
 	 */
 	tx = GL(&g, SQ_MASK) ? ballot(in && verdict == XDP_TX) : 0;
 	pass = ballot(in && GDE_TO_HOST(verdict));
+	ps = uniform32(get32(&g.entry->pass_shift));
+	head = KNOD_PERSIST_PASS_HEAD;
+	/* A frame a staging slot would not hold, the count above each wave's
+	 * PASS count.  No feature plans a round that has any.
+	 */
+	if (NIC_SUPER && !planned)
+		super = ballot(((pass >> lane_id()) & 1) &&
+			       head + 15 + len > 1u << ps);
 	if (!lane_id()) {
 		g.meet->k[g.wave] = __builtin_popcountll(tx);
 		if (!planned)
-			g.meet->p[g.wave] = __builtin_popcountll(pass);
+			g.meet->p[g.wave] = __builtin_popcountll(pass) |
+					    __builtin_popcountll(super) << 16;
 	}
 	if (!g.wave) {
 		pc = GL(&g, SQ_PC);
@@ -1873,9 +1890,23 @@ v4u GDE_FN(gde_round_end)(ctl_t ctl, uint32_t queue, uint32_t wave,
 	ptotal = 0;
 	for (i = 0; i < KNOD_PERSIST_GDE_WAVES_MAX; i++) {
 		p = i < GL(&g, WAVES) ? g.meet->p[i] : 0;
-		ptotal += p;
-		if (i < g.wave)
-			pbase += p;
+		ptotal += p & 0xffff;
+		stotal += p >> 16;
+		if (i < g.wave) {
+			pbase += p & 0xffff;
+			sbase += p >> 16;
+		}
+	}
+	/* The big frames' staging, as far as the host is done with it; the
+	 * shader's count wave 0 moves on only once every wave is past here.
+	 */
+	if (NIC_SUPER && stotal) {
+		spc = uniform32(get32(&g.entry->super_pc));
+		sroom = KNOD_PERSIST_SUPER_SLOTS -
+			(spc - uniform32(get32((GLOBAL uint8_t *)
+				GL64(&g, PASS_RING) + KNOD_PERSIST_PASS_ENTRY *
+				(GL(&g, PASS_MASK) + 1) +
+				KNOD_PERSIST_PASS_SUPER_CC)));
 	}
 	left = GL(&g, SQ_MASK) + 1 - NIC_SQ_SPARE - (pc - cc);
 	x = gde_share(&g, nic_tx_fits(&g, left));
@@ -1889,20 +1920,48 @@ v4u GDE_FN(gde_round_end)(ctl_t ctl, uint32_t queue, uint32_t wave,
 		nic_tx_round(&g, pc, x.given, x.base + rank(tx), page, off,
 			     len, pos);
 
-	/* The packets that pass and find a slot go to it, pass_head into it
-	 * and the same past a 16-byte line as in the RX page, so that a run of
-	 * entries is one run of bytes for the host to copy out at once; one at
-	 * a time with the whole wave on each: a lane per
-	 * sixteen bytes, so each access is the packet's next kilobyte in one
-	 * piece rather than sixty-four pieces of sixty-four packets.  Then
-	 * each lane's entry.  The RX pages are free once this round ends.  A
-	 * packet a stage put in its slot already is not copied.
+	/* The packets that pass and find a slot go to it,
+	 * KNOD_PERSIST_PASS_HEAD into it and as far past a 16-byte line as in
+	 * the RX page, so that a run of entries is one run of bytes for the
+	 * host to copy out at once; one at a time with the whole wave on each:
+	 * a lane per sixteen bytes, so each access is the packet's next
+	 * kilobyte in one piece rather than sixty-four pieces of sixty-four
+	 * packets.  Then each lane's entry.  The RX pages are free once this
+	 * round ends.  A packet a stage put in its slot already is not copied.
+	 * A big frame goes to a big frame's slot instead.
 	 */
 	slot = (ppc + pbase + rank(pass)) & GL(&g, PASS_MASK);
-	ps = uniform32(get32(&g.entry->pass_shift));
-	head = uniform32(get32(&g.entry->pass_head));
+	sidx = sbase + rank(super);
+	/* A big frame with an entry and a staging slot of its own takes the
+	 * slot; one with only an entry gets an empty one.  Those that do are
+	 * the first of the round's, in order, as the host takes them.
+	 */
+	super = ballot(((super >> lane_id()) & 1) &&
+		       pbase + rank(pass) < room && sidx < sroom);
+	if (NIC_SUPER && !lane_id())
+		g.meet->c[g.wave] = __builtin_popcountll(super);
+	while (NIC_SUPER && super) {
+		uint32_t l = __builtin_ctzll(super), from, to;
+		GLOBAL uint8_t *src, *dst;
+
+		super &= super - 1;
+		from = __builtin_amdgcn_readlane(off, l) & ~15u;
+		to = (__builtin_amdgcn_readlane(off, l) +
+		      __builtin_amdgcn_readlane(len, l) + 15) & ~15u;
+		src = (GLOBAL uint8_t *)GL64(&g, RX_BASE) +
+		      ((uint64_t)__builtin_amdgcn_readlane(page, l) <<
+		       GL(&g, PAGE_SHIFT)) + from;
+		/* Past the staging's slots. */
+		dst = (GLOBAL uint8_t *)GL64(&g, PASS_STAGE) +
+		      ((uint64_t)(GL(&g, PASS_MASK) + 1) << ps) +
+		      ((uint64_t)((spc + __builtin_amdgcn_readlane(sidx, l)) &
+				  (KNOD_PERSIST_SUPER_SLOTS - 1)) <<
+		       KNOD_PERSIST_SUPER_SHIFT) + head;
+		gde_copy(dst, src, to - from);
+	}
 	copy = ballot(((pass >> lane_id()) & 1) && pbase + rank(pass) < room &&
-		      !(meta & GDE_PASS_STAGED));
+		      !(meta & GDE_PASS_STAGED) &&
+		      !(NIC_SUPER && head + 15 + len > 1u << ps));
 	while (copy) {
 		uint32_t l = __builtin_ctzll(copy), from, to;
 		GLOBAL uint8_t *src, *dst;
@@ -1922,11 +1981,20 @@ v4u GDE_FN(gde_round_end)(ctl_t ctl, uint32_t queue, uint32_t wave,
 	csum = pass ? nic_rx_csum(&g, pos) : 0;
 	if (NIC_TX_AS_PASS && verdict == XDP_TX)
 		csum |= KNOD_PERSIST_PASS_TX;
-	if (((pass >> lane_id()) & 1) && pbase + rank(pass) < room)
+	if (NIC_SUPER && head + 15 + len > 1u << ps)
+		csum |= sidx < sroom ? KNOD_PERSIST_PASS_SUPER : 0;
+	if (((pass >> lane_id()) & 1) && pbase + rank(pass) < room) {
+		uint64_t gso = nic_rx_gso(&g, pos);
+		uint32_t l = len;
+
+		/* A big frame with no staging goes up empty. */
+		if (NIC_SUPER && head + 15 + len > 1u << ps && sidx >= sroom)
+			l = 0;
 		put128((GLOBAL uint8_t *)GL64(&g, PASS_RING) +
 		       KNOD_PERSIST_PASS_ENTRY * slot,
 		       (v4u){ csum | (meta & ~GDE_PASS_STAGED),
-			      (head + (off & 15)) | len << 16, 0, 0 });
+			      (head + (off & 15)) | l << 16, gso, gso >> 32 });
+	}
 	nic_rx_retire(&g, pos);
 
 	/* The host's frames for after the round, as many as the SQ has room
@@ -1951,6 +2019,11 @@ v4u GDE_FN(gde_round_end)(ctl_t ctl, uint32_t queue, uint32_t wave,
 	barrier();
 
 	if (!g.wave) {
+		if (NIC_SUPER && stotal && !lane_id()) {
+			for (i = 0, p = 0; i < GL(&g, WAVES); i++)
+				p += g.meet->c[i];
+			put32(&g.entry->super_pc, spc + p);
+		}
 		if (ptotal > room) {
 			SET64(&g, PASS_FULL, GL64(&g, PASS_FULL) + ptotal - room);
 			ptotal = room;
