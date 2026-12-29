@@ -19,6 +19,8 @@
  * the pair's other end, which receives it as veth's peer would.
  */
 #define NIC_TX_AS_PASS		1
+/* The other end's GSO packets, whole. */
+#define NIC_SUPER		1
 
 static inline void nic_tx_plan(struct gde *g, uint32_t big)
 {
@@ -88,6 +90,12 @@ static INLINE uint32_t nic_rx_csum(struct gde *g, uint32_t pos)
 	uint64_t e = get64(host_entry(g, pos));
 
 	return e & KNOD_PERSIST_HTX_HOST_CSUM ? KNOD_PERSIST_PASS_CSUM_OK : 0;
+}
+
+/* What the other end's stack said of the frame's segments and checksum. */
+static INLINE uint64_t nic_rx_gso(struct gde *g, uint32_t pos)
+{
+	return get64(host_entry(g, pos) + 16);
 }
 
 static INLINE void nic_rx_retire(struct gde *g, uint32_t pos)

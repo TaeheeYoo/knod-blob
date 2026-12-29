@@ -270,6 +270,12 @@ static INLINE uint32_t mlx5_title(struct gde *g, uint32_t w)
 }
 
 /* Called with the whole wave.  A mini CQE has its title's checksums. */
+/* A NIC's frames are each one packet. */
+static INLINE uint64_t nic_rx_gso(struct gde *g, uint32_t pos)
+{
+	return 0;
+}
+
 static INLINE uint32_t nic_rx_csum(struct gde *g, uint32_t pos)
 {
 	GLOBAL uint8_t *cq = g->ring + KNOD_PERSIST_RING_CQ_OFF;
