@@ -720,6 +720,54 @@ static INLINE void gde_copy(GLOBAL uint8_t *dst, GLOBAL const uint8_t *src,
 	}
 }
 
+/* @n bytes to @dst, on a 16-byte line, from @src, on none: two words of it
+ * for each and a shift, as gde_ld32u() reads one.
+ */
+static INLINE void gde_copy_any(GLOBAL uint8_t *dst, GLOBAL const uint8_t *src,
+				uint32_t n)
+{
+	uintptr_t a = (uintptr_t)src;
+	GLOBAL const uint32_t *w = (GLOBAL const uint32_t *)(a & ~(uintptr_t)3);
+	uint32_t sh = a & 3, b, i, o[4];
+	v4u v;
+
+	for (b = 16 * lane_id(); b < n; b += 1024) {
+		uint32_t nx;
+
+		v = get128(w + b / 4);
+		nx = get32(w + b / 4 + 4);
+		for (i = 0; i < 4; i++) {
+			uint32_t hi = i < 3 ? v[i + 1] : nx;
+
+			o[i] = sh ? __builtin_amdgcn_alignbyte(hi, v[i], sh) :
+				    v[i];
+		}
+		put128(dst + b, (v4u){ o[0], o[1], o[2], o[3] });
+	}
+}
+
+/*
+ * GSO segment @seg of a packet the host left whole at @from, its headers
+ * @hdr bytes and each segment @mss of what follows them, made in @to - a
+ * pool page - for the pool to seal there as if the host had copied it: the
+ * headers, then the segment's share, @len bytes of frame in all.  The line
+ * the two meet in has the share's bytes before it in it at first, which are
+ * the headers' instead.
+ */
+static INLINE void gde_htx_unpack(GLOBAL uint8_t *to,
+				  GLOBAL const uint8_t *from, uint32_t hdr,
+				  uint32_t skip, uint32_t len)
+{
+	uint32_t a = hdr & ~15u, lane = lane_id();
+
+	gde_copy_any(to + a, from + skip + a, len - a);
+	gde_copy(to, from, a);
+	stores_out();
+	if (lane < hdr - a)
+		to[a + lane] = from[a + lane];
+	stores_out();
+}
+
 /* Whether the host has frames waiting to go. */
 static INLINE uint32_t gde_htx_pending(struct gde *g)
 {
@@ -1035,6 +1083,13 @@ static INLINE uint64_t gde_htx_entry2(struct gde_htx *h, uint32_t l)
 {
 	return get64(h->ring + KNOD_PERSIST_HTX_ENTRY * ((h->cc + l) & h->mask) +
 		     8);
+}
+
+/* ...and its fourth: a GSO segment's packet whole. */
+static INLINE uint64_t gde_htx_entry4(struct gde_htx *h, uint32_t l)
+{
+	return get64(h->ring + KNOD_PERSIST_HTX_ENTRY * ((h->cc + l) & h->mask) +
+		     24);
 }
 
 /* Frame @l's entry, where it is and where it goes. */
@@ -2092,7 +2147,7 @@ v4u GDE_FN(gde_host_seal)(ctl_t ctl, uint32_t queue, uint32_t wave,
 	struct gde g = { .s = s, .packets = (uint64_t)pk_hi << 32 | pk_lo };
 	uint32_t n, lane = lane_id(), j, total;
 	GLOBAL struct knod_persistent_gde_job *jb;
-	uint64_t e = 0, x = 0, esp, go;
+	uint64_t e = 0, x = 0, w = 0, esp, go, un;
 	GLOBAL uint64_t *st;
 	struct gde_htx h;
 	GLOBAL uint8_t *fr;
@@ -2112,11 +2167,32 @@ v4u GDE_FN(gde_host_seal)(ctl_t ctl, uint32_t queue, uint32_t wave,
 	if (lane < n) {
 		e = gde_htx_entry(&h, lane);
 		x = gde_htx_entry2(&h, lane);
+		w = gde_htx_entry4(&h, lane);
 	}
 	esp = ballot(lane < n && (e & KNOD_PERSIST_HTX_ESP));
 	total = __builtin_popcountll(esp);
 	if (!total)
 		goto out;
+	/* GSO segments the host left whole: each made in its pool page out
+	 * of its packet, one at a time with the whole wave.
+	 */
+	un = ballot(((esp >> lane) & 1) && (e & KNOD_PERSIST_HTX_GSO) && w);
+	while (un) {
+		uint32_t l = __builtin_ctzll(un);
+		uint64_t wl = readlane64(w, l), xx = readlane64(x, l);
+
+		un &= un - 1;
+		gde_htx_unpack((GLOBAL uint8_t *)GL64(&g, RX_BASE) +
+			       ((uint64_t)(h.pool + ((h.cc + l) & h.pmask)) <<
+				GL(&g, PAGE_SHIFT)),
+			       (GLOBAL const uint8_t *)
+			       KNOD_PERSIST_HTX_FROM_ADDR(wl),
+			       KNOD_PERSIST_HTX_FROM_HDR(wl),
+			       KNOD_PERSIST_HTX_SEG(xx) *
+			       KNOD_PERSIST_HTX_MSS(xx),
+			       KNOD_PERSIST_HTX_LEN(
+				       __builtin_amdgcn_readlane(e, l)));
+	}
 	j = rank(esp);
 	if ((esp >> lane) & 1) {
 		jb = &jt->job[j];
