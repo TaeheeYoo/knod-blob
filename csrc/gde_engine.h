@@ -2179,12 +2179,7 @@ v4u GDE_FN(gde_host_seal)(ctl_t ctl, uint32_t queue, uint32_t wave,
 	un = ballot(((esp >> lane) & 1) && (e & KNOD_PERSIST_HTX_GSO) && w);
 	while (un) {
 		uint32_t l = __builtin_ctzll(un);
-		uint64_t wl = uniform64(((uint64_t)__builtin_amdgcn_readlane(
-						w >> 32, l) << 32) |
-					__builtin_amdgcn_readlane(w, l));
-		uint32_t xl = __builtin_amdgcn_readlane(x, l);
-		uint32_t xh = __builtin_amdgcn_readlane(x >> 32, l);
-		uint64_t xx = (uint64_t)xh << 32 | xl;
+		uint64_t wl = readlane64(w, l), xx = readlane64(x, l);
 
 		un &= un - 1;
 		gde_htx_unpack((GLOBAL uint8_t *)GL64(&g, RX_BASE) +
