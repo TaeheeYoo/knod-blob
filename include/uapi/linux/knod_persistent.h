@@ -73,14 +73,28 @@
 #define KNOD_PERSIST_FMT_BNXT_P5 2	/* BCM5750x (Thor): csrc/bnxt.h */
 #define KNOD_PERSIST_FMT_BNXT_P7 3	/* BCM5760x (Thor2): csrc/bnxt.h */
 #define KNOD_PERSIST_FMT_MLX5_CQE_COMP 4	/* RX CQ compressed */
-/* No NIC: a knod pair, the host's frames on its TX ring what is received. */
-#define KNOD_PERSIST_FMT_HOST 5
+#define KNOD_PERSIST_FMT_SFC_EF10 5	/* SFC9x (EF10), event queues: csrc/ef10.h */
+/* No NIC: a knod pair, the host's frames on its TX ring what is received.
+ * Past every NIC's.
+ */
+#define KNOD_PERSIST_FMT_HOST 16
 /* db_key[]: what bnxt rings each of a queue's rings with, its index ORed in. */
 #define KNOD_PERSIST_DB_RQ 0
 #define KNOD_PERSIST_DB_RX_CQ 1
 #define KNOD_PERSIST_DB_SQ 2
 #define KNOD_PERSIST_DB_TX_CQ 3
 #define KNOD_PERSIST_DB_KEYS 4
+/* KNOD_PERSIST_FMT_SFC_EF10's db_key[]: its RX queue's doorbell, where the
+ * shader writes it; and the events each event queue held before the
+ * queue's first, RX's in the low half, TX's in the high.
+ */
+#define KNOD_PERSIST_EF10_RX_DB 0
+#define KNOD_PERSIST_EF10_EV_BASE 1
+/* tx_dead: the SQ went to error, or - EF10 - the RQ did: an event queue's
+ * error or flush event, and the queue is stopped.
+ */
+#define KNOD_PERSIST_DEAD_TX 1
+#define KNOD_PERSIST_DEAD_RX 2
 /* The ring buffer's layout, as net/knod.h lays it out for the NIC (the kernel
  * checks the two agree): doorbell records, then the RQ, then its CQ, then the
  * XDP SQ's CQ.
